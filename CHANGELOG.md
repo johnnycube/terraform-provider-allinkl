@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.5.0 (2026-11-29)
+
+Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.
+
+Added:
+
+- `allinkl_mail_account.password_wo` and `password_wo_version`. The
+  write-only password reaches KAS but never the plan or state, so it can come
+  from an ephemeral resource such as `ephemeral "random_password"`. It is sent
+  on create and whenever `password_wo_version` changes — KAS cannot report a
+  password, so a new value alone is not detected. Needs Terraform or OpenTofu
+  1.11.
+
+Changed:
+
+- `allinkl_mail_account.password` is optional and deprecated; it still works
+  and still stores the value in state. Creating a mailbox needs `password_wo`
+  or `password`. An imported mailbox needs neither: without a password in the
+  configuration no password is sent and the KAS password stays as it is, also
+  when a managed mailbox drops its `password` argument.
+- The mail account schema is at version 1. The upgrade from older state drops
+  the stored `password`, so configurations that use `password_wo` or no
+  password keep none in state. A configuration that still sets `password`
+  shows one in-place update that sends the same value to KAS again.
+
 ## v0.4.0 (2026-11-29)
 
 Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.
