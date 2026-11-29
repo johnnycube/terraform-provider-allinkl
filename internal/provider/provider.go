@@ -9,12 +9,14 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/provider"
 	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
@@ -83,10 +85,11 @@ func (p *allinklProvider) Schema(_ context.Context, _ provider.SchemaRequest, re
 					"pipeline needs an account without two-factor authentication.",
 			},
 			"session_lifetime": schema.Int64Attribute{
-				Optional:            true,
-				MarkdownDescription: "API session lifetime in seconds (1-30000, default 1800).",
+				Optional: true,
+				MarkdownDescription: "API session lifetime in seconds, 1-30000. Left unset, the `KAS_SESSION_LIFETIME` " +
+					"environment variable applies, and without it 1800.",
 				Validators: []validator.Int64{
-					int64validator.Between(0, kasapi.MaxSessionLifetime),
+					int64validator.Between(1, kasapi.MaxSessionLifetime),
 				},
 			},
 		},
@@ -100,6 +103,9 @@ func (p *allinklProvider) Configure(ctx context.Context, req provider.ConfigureR
 		return
 	}
 
+	if resp.Diagnostics.Append(data.unknownAttributes()...); resp.Diagnostics.HasError() {
+		return
+	}
 	login := firstNonEmpty(data.Login.ValueString(), os.Getenv("KAS_LOGIN"))
 	password := firstNonEmpty(data.Password.ValueString(), os.Getenv("KAS_PASSWORD"))
 	authType := firstNonEmpty(data.AuthType.ValueString(), os.Getenv("KAS_AUTH_TYPE"), string(kasapi.AuthSHA1))
@@ -118,11 +124,10 @@ func (p *allinklProvider) Configure(ctx context.Context, req provider.ConfigureR
 		return
 	}
 
-	sessionLifetime := int(data.SessionLifetime.ValueInt64())
-	if sessionLifetime == 0 {
-		if v := os.Getenv("KAS_SESSION_LIFETIME"); v != "" {
-			sessionLifetime, _ = strconv.Atoi(v)
-		}
+	sessionLifetime, err := data.sessionLifetime()
+	if err != nil {
+		resp.Diagnostics.AddAttributeError(path.Root("session_lifetime"), "Invalid KAS_SESSION_LIFETIME", err.Error())
+		return
 	}
 
 	cfg := kasapi.Config{
@@ -185,6 +190,55 @@ func (p *allinklProvider) DataSources(_ context.Context) []func() datasource.Dat
 		NewDDNSUsersDataSource,
 		NewMailFiltersDataSource,
 	}
+}
+
+// unknownAttributes reports each attribute whose value is not known at
+// configure time. An unknown value would otherwise read as empty and fall
+// through to the environment, ending in a misleading "Missing KAS login".
+func (m allinklProviderModel) unknownAttributes() diag.Diagnostics {
+	var diags diag.Diagnostics
+	for _, a := range []struct {
+		name, env string
+		unknown   bool
+	}{
+		{"login", "KAS_LOGIN", m.Login.IsUnknown()},
+		{"password", "KAS_PASSWORD", m.Password.IsUnknown()},
+		{"auth_type", "KAS_AUTH_TYPE", m.AuthType.IsUnknown()},
+		{"otp", "KAS_OTP", m.OTP.IsUnknown()},
+		{"session_lifetime", "KAS_SESSION_LIFETIME", m.SessionLifetime.IsUnknown()},
+	} {
+		if a.unknown {
+			diags.AddAttributeError(path.Root(a.name),
+				"Unknown provider attribute "+a.name,
+				fmt.Sprintf("The value of `%s` is not known until apply, but the provider needs it to configure "+
+					"the KAS client. Set it to a value known at plan time, or leave it out and use the %s "+
+					"environment variable.", a.name, a.env))
+		}
+	}
+	return diags
+}
+
+// sessionLifetime returns the configured session lifetime, or the one from
+// KAS_SESSION_LIFETIME when the attribute is unset.
+func (m allinklProviderModel) sessionLifetime() (int, error) {
+	if !m.SessionLifetime.IsNull() {
+		return int(m.SessionLifetime.ValueInt64()), nil
+	}
+	return parseSessionLifetime(os.Getenv("KAS_SESSION_LIFETIME"))
+}
+
+// parseSessionLifetime parses the KAS_SESSION_LIFETIME environment variable.
+// The empty string yields 0, which leaves the choice to kasapi's default.
+func parseSessionLifetime(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > kasapi.MaxSessionLifetime {
+		return 0, fmt.Errorf("KAS_SESSION_LIFETIME is %q; it must be a whole number of seconds from 1 to %d",
+			v, kasapi.MaxSessionLifetime)
+	}
+	return n, nil
 }
 
 func firstNonEmpty(values ...string) string {

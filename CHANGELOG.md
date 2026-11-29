@@ -1,5 +1,54 @@
 # Changelog
 
+## Unreleased
+
+Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.
+
+Fixed:
+
+- A refresh that finds no zone (`zone_not_found` — a wrong account, or a
+  subdomain as `zone`) is an error and keeps the `allinkl_dns_record` in
+  the state. With kasapi v0.6.0 it counted as a deleted record, so the plan
+  dropped every record of the zone and recreated them.
+- A create that fails after KAS created the object no longer leaves an
+  orphan. `allinkl_dns_record`, `allinkl_ftp_user`, `allinkl_database`,
+  `allinkl_cronjob`, `allinkl_ddns_user`, `allinkl_subdomain` and
+  `allinkl_mail_account` store the new id before their follow-up calls (the
+  read-back, deactivation, filters); when one of them fails, the object stays
+  in the state as tainted and the next apply replaces it.
+- `allinkl_dns_record` reads the record back after create and update, as the
+  other resources do. A value KAS reports in another spelling — a CNAME, MX,
+  NS or SRV target with a trailing dot, TXT data in quotes, a name in other
+  letter case — keeps the configured spelling in the state, so it shows no
+  diff.
+- An invalid `KAS_SESSION_LIFETIME` is an error. It was ignored before, and
+  the session lifetime fell back to the default without notice.
+- A provider attribute whose value is unknown at plan time, such as `login`
+  taken from another resource, is reported as such. It used to fall through
+  to the environment variables and end in "Missing KAS login".
+
+Changed:
+
+- `allinkl_dns_record.type` accepts uppercase only. KAS reports the type in
+  uppercase, so a lowercase value differed from the state on every plan and
+  forced a replacement; it is now rejected at validation.
+- `session_lifetime` accepts 1-30000, as documented; 0 was accepted before
+  and meant the default. Leave the attribute unset for the default.
+- The `zone` description of `allinkl_dns_record` states that it takes the
+  registered domain, with a record below a subdomain named with dots in
+  `name`.
+
+Release:
+
+- GoReleaser fails on an untidy `go.mod` (`go mod tidy -diff`) instead of
+  tidying it on the runner, so a release builds exactly the committed module.
+- The release job runs in the GitHub environment `release`, which holds the
+  GPG signing secrets (see SECURITY.md).
+
+Internal: unit tests cover the pure conversions and comparisons. The fake KAS
+can fail a single action and delete objects behind the provider's back, which
+the acceptance tests for partial creates and out-of-band deletion use.
+
 ## v0.3.4 (2026-11-02)
 
 Built on [kasapi](https://github.com/johnnycube/kasapi) v0.6.0. No changes to

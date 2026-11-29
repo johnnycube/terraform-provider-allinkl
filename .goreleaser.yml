@@ -5,9 +5,11 @@
 # Release with:  GPG_FINGERPRINT=<fpr> goreleaser release --clean
 version: 2
 
+# Fail on an untidy module instead of tidying it: a release builds the
+# committed go.mod and go.sum, nothing rewritten on the runner.
 before:
   hooks:
-    - go mod tidy
+    - go mod tidy -diff
 
 builds:
   - env:

@@ -153,6 +153,9 @@ func (r *subdomainResource) Create(ctx context.Context, req resource.CreateReque
 	}
 	plan.ID = types.StringValue(plan.Name.ValueString() + "." + plan.Domain.ValueString())
 	tflog.Debug(ctx, "created subdomain", map[string]any{"id": plan.ID.ValueString()})
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
 
 	if !plan.Active.ValueBool() {
 		off := false

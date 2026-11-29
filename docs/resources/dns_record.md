@@ -27,8 +27,8 @@ resource "allinkl_dns_record" "www" {
 ### Required
 
 - `data` (String) Record payload, e.g. an IP address, hostname or TXT content.
-- `type` (String) Record type: A, AAAA, CNAME, MX, TXT, SRV, NS, CAA, ... The KAS API cannot change the type in place, so changing it forces a new record.
-- `zone` (String) Zone host, e.g. `example.com`. Changing it forces a new record.
+- `type` (String) Record type in uppercase: A, AAAA, CNAME, MX, TXT, SRV, NS, CAA, ... The KAS API cannot change the type in place, so changing it forces a new record.
+- `zone` (String) Registered domain the zone belongs to, e.g. `example.com` — KAS addresses a zone by the domain as registered, not by a subdomain. A record below a subdomain goes into `name` with dots, e.g. `zone = "example.com"` with `name = "_acme-challenge.www"`. Changing it forces a new record.
 
 ### Optional
 

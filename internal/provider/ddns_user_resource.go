@@ -162,6 +162,10 @@ func (r *ddnsUserResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 	tflog.Debug(ctx, "created DDNS user", map[string]any{"id": login})
+	plan.ID = types.StringValue(login)
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
 	u, err := r.client.DDNS.Get(ctx, login)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read DDNS user after creation", err.Error())

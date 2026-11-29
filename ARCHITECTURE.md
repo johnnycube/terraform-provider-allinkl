@@ -53,6 +53,15 @@ terraform/tofu ──plugin protocol──▶ internal/provider ──typed call
   (`KAS_API_ENDPOINT`, `KAS_AUTH_ENDPOINT`) so a configuration cannot redirect
   credentials. Field names are verified against a real account separately
   (`examples/smoke`).
+- **A created object enters the state before its follow-up calls.** Several
+  creates take more than one KAS call: a read-back, a deactivation, mail
+  filters. Create stores the new id right after the create call, so a failure
+  later leaves the object tainted in the state — the next apply replaces it —
+  rather than present at KAS and unknown to Terraform.
+- **Read-back keeps equivalent spellings.** KAS may report a value in another
+  spelling than configured, such as a DNS target with a trailing dot. The state
+  keeps the configured value when both denote the same thing, so neither a
+  perpetual diff nor an inconsistent-result error follows.
 - **Write-only values stay in the state as configured.** KAS never returns
   passwords or private keys, so the provider keeps the planned value and does
   not detect drift on them; an import sets them on the next apply.

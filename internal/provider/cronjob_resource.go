@@ -201,6 +201,10 @@ func (r *cronjobResource) Create(ctx context.Context, req resource.CreateRequest
 		return
 	}
 	tflog.Debug(ctx, "created cronjob", map[string]any{"id": id})
+	plan.ID = types.StringValue(id)
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
 	j, err := r.client.Cronjobs.Get(ctx, id)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read cronjob after creation", err.Error())
