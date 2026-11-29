@@ -63,12 +63,17 @@ IDs come from the `allinkl_dns_records` data source.
 ### `allinkl_mail_account` and `allinkl_mail_forward`
 
 ```hcl
+ephemeral "random_password" "info" {
+  length = 32
+}
+
 resource "allinkl_mail_account" "info" {
-  local_part     = "info"          # forces replacement
-  domain         = "example.com"   # forces replacement
-  password       = var.mailbox_password
-  copy_addresses = ["archive@example.org"]
-  sender_aliases = ["contact@example.com"]  # FROM addresses when sending
+  local_part          = "info"          # forces replacement
+  domain              = "example.com"   # forces replacement
+  password_wo         = ephemeral.random_password.info.result
+  password_wo_version = 1               # bump to rotate
+  copy_addresses      = ["archive@example.org"]
+  sender_aliases      = ["contact@example.com"]  # FROM addresses when sending
 }
 
 resource "allinkl_mail_forward" "sales" {
@@ -86,14 +91,18 @@ filter changed in the panel is not detected as drift. `spam_filters` shows
 what KAS reports. The account `id` is the
 KAS-assigned mail login (`m1234567`), which is also the IMAP/SMTP username. KAS has no standalone alias objects: `sender_aliases` are
 the addresses a mailbox may use in the FROM header when sending; to receive
-mail under an alias, create an `allinkl_mail_forward` pointing at the mailbox. The password is write-only: KAS never returns it, so drift
-on the password is not detectable and changing the value updates it. As with
-any Terraform secret it is persisted in state — protect the state accordingly.
+mail under an alias, create an `allinkl_mail_forward` pointing at the mailbox.
 
-Import: `terraform import allinkl_mail_account.info m1234567` and
-`terraform import allinkl_mail_forward.sales sales@example.com`. After importing
-an account, the next apply sets the password to the configured value, because
-the API cannot read the existing one.
+`password_wo` is a write-only argument (Terraform or OpenTofu 1.11+): it reaches
+KAS but never the plan or state, so it can come from an ephemeral resource.
+KAS never returns a password, so a new value takes effect only when
+`password_wo_version` changes. The legacy `password` still works but is stored
+in state. Creating a mailbox needs one of the two.
+
+Import: `terraform import allinkl_mail_account.info m1234567` (or an `import`
+block) and `terraform import allinkl_mail_forward.sales sales@example.com`. An
+imported mailbox without a password in the configuration keeps its KAS
+password; `password_wo_version` or `password` sets it on the next apply.
 
 ### `allinkl_subdomain` and `allinkl_domain_settings`
 
@@ -219,8 +228,9 @@ go into `allinkl_mail_account.filters`.
   rather than the plaintext (`auth_type = "plain"` opts out). The session token
   is short-lived, held in memory, and never logged.
 - **Transport.** TLS 1.2 is the floor; responses are size-limited.
-- **State holds secrets.** Terraform persists every attribute, including
-  `password`, in state. Encrypt and access-control it — encrypted remote state
+- **State holds secrets.** Terraform persists every attribute except write-only
+  ones such as `allinkl_mail_account.password_wo`, so passwords set through
+  `password` arguments end up in state. Encrypt and access-control it — encrypted remote state
   is the usual answer.
 - **Validation on both layers.** Schema validators reject malformed input at
   plan time; the library re-validates (RFC 5322 addresses, non-empty IDs) before

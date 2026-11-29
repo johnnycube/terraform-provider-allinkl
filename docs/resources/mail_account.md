@@ -9,6 +9,16 @@ description: |-
 
 Manages a mailbox hosted at all-inkl.com (KAS).
 
+~> **Passwords.** `password_wo` is sent to KAS and never stored in the plan or
+state — it needs Terraform 1.11 or OpenTofu 1.11. KAS cannot report a
+password, so a new `password_wo` value takes effect only when
+`password_wo_version` changes. Creating a mailbox needs `password_wo` or the
+legacy `password`; an imported mailbox needs neither, and without one its KAS
+password stays as it is. `password` is kept for existing configurations and
+stores the value in the state. Provider 0.5.0 upgrades older state by dropping
+the stored password; a configuration that still sets `password` shows one
+in-place update that sets the same value again.
+
 ~> **`filters` is write-only.** KAS accepts filters under the names
 `allinkl_mail_filters` lists, but reports the active ones under different
 names, which `spam_filters` shows. A filter changed in the KAS panel is
@@ -18,11 +28,19 @@ whole list again.
 ## Example Usage
 
 ```terraform
+# A generated password that never reaches the plan or state: the ephemeral
+# resource feeds password_wo, and the same value can go to a secret store
+# through another write-only attribute in the same apply.
+ephemeral "random_password" "info" {
+  length = 32
+}
+
 resource "allinkl_mail_account" "info" {
-  local_part     = "info"
-  domain         = "example.com"
-  password       = var.mailbox_password
-  copy_addresses = ["archive@example.org"]
+  local_part          = "info"
+  domain              = "example.com"
+  password_wo         = ephemeral.random_password.info.result
+  password_wo_version = 1 # bump to rotate
+  copy_addresses      = ["archive@example.org"]
 
   # Addresses this mailbox may send from. Receiving under an alias
   # is a separate allinkl_mail_forward.
@@ -33,12 +51,17 @@ resource "allinkl_mail_account" "info" {
   filters = ["rspamd", "spamc_move:move=Junk"]
 }
 
-# A mailbox that only the office network and webmail may access, with an
+# An existing mailbox adopted without its password: KAS keeps the password it
+# has. Only the office network and webmail may access it, with an
 # out-of-office reply for a fixed window.
+import {
+  to = allinkl_mail_account.office
+  id = "m1234567"
+}
+
 resource "allinkl_mail_account" "office" {
   local_part      = "office"
   domain          = "example.com"
-  password        = var.office_password
   allowed_clients = ["203.0.113.0/24", "webmail"]
 
   responder = {
@@ -56,13 +79,17 @@ resource "allinkl_mail_account" "office" {
 
 - `domain` (String) Domain part of the address. Must be hosted in the KAS account. Changing it forces a new mailbox.
 - `local_part` (String) Part of the address before the `@`. Changing it forces a new mailbox.
-- `password` (String, Sensitive) Mailbox password. Write-only: the KAS API never returns passwords, so drift in the password is not detectable; changing the value here updates it. Prefer passing it via a variable with `sensitive = true` and note that, as with all Terraform secrets, the value is stored in the state file — protect your state accordingly.
 
 ### Optional
+
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
 - `allowed_clients` (List of String) Clients allowed to access the mailbox: IP addresses, CIDR networks or `webmail`. Unset means unrestricted.
 - `copy_addresses` (List of String) Addresses that receive a copy of every incoming mail.
 - `filters` (List of String) Standard filters, each `name` or `name:action` (`delete`, `mark`, `move=<folder>`, `forward=<address>`; actions apply to content filters). `allinkl_mail_filters` lists the names. Write-only: KAS reports active filters under other names, see `spam_filters`, so a change at KAS is not detected.
+- `password` (String, Sensitive, Deprecated) Legacy mailbox password, kept for existing configurations. The value is stored in the state; use `password_wo` instead. KAS never returns passwords, so drift is not detectable; changing the value updates it. Conflicts with `password_wo`.
+- `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Mailbox password, write-only: it is sent to KAS and never stored in the plan or state, so it can come from an ephemeral resource. Used on create and whenever `password_wo_version` changes; a changed value alone is not detected. Requires Terraform 1.11 or OpenTofu 1.11.
+- `password_wo_version` (Number) Any number; changing it sends `password_wo` to KAS again. Bump it to rotate the password.
 - `responder` (Attributes) Autoresponder. Present turns it on; absent turns it off. (see [below for nested schema](#nestedatt--responder))
 - `sender_aliases` (List of String) Addresses the mailbox may use in the FROM header when sending. Aliases only affect sending; to receive mail under an alias, create an `allinkl_mail_forward` pointing at this mailbox instead.
 - `state` (String) `active` (default), `receive_disabled` (rejects new mail, stored mail stays retrievable) or `forbidden` (rejects mail and blocks retrieval).

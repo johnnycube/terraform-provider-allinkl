@@ -888,6 +888,15 @@ func (b *Backend) PasswordOf(login string) string {
 	return ""
 }
 
+// SetMailPassword sets a mailbox password behind the provider's back.
+func (b *Backend) SetMailPassword(login, password string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if acc, ok := b.accounts[login]; ok {
+		acc.Password = password
+	}
+}
+
 // FirstAccountLogin returns the login of the only mailbox.
 func (b *Backend) FirstAccountLogin() string {
 	b.mu.Lock()
