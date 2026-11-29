@@ -9,6 +9,16 @@ description: |-
 
 {{ .Description | trimspace }}
 
+~> **Passwords.** `password_wo` is sent to KAS and never stored in the plan or
+state — it needs Terraform 1.11 or OpenTofu 1.11. KAS cannot report a
+password, so a new `password_wo` value takes effect only when
+`password_wo_version` changes. Creating a mailbox needs `password_wo` or the
+legacy `password`; an imported mailbox needs neither, and without one its KAS
+password stays as it is. `password` is kept for existing configurations and
+stores the value in the state. Provider 0.5.0 upgrades older state by dropping
+the stored password; a configuration that still sets `password` shows one
+in-place update that sets the same value again.
+
 ~> **`filters` is write-only.** KAS accepts filters under the names
 `allinkl_mail_filters` lists, but reports the active ones under different
 names, which `spam_filters` shows. A filter changed in the KAS panel is

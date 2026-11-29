@@ -9,11 +9,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -26,18 +28,21 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
 	"github.com/johnnycube/kasapi"
 )
 
 var (
-	_ resource.Resource                = (*mailAccountResource)(nil)
-	_ resource.ResourceWithConfigure   = (*mailAccountResource)(nil)
-	_ resource.ResourceWithImportState = (*mailAccountResource)(nil)
-	_ resource.ResourceWithModifyPlan  = (*mailAccountResource)(nil)
+	_ resource.Resource                 = (*mailAccountResource)(nil)
+	_ resource.ResourceWithConfigure    = (*mailAccountResource)(nil)
+	_ resource.ResourceWithImportState  = (*mailAccountResource)(nil)
+	_ resource.ResourceWithModifyPlan   = (*mailAccountResource)(nil)
+	_ resource.ResourceWithUpgradeState = (*mailAccountResource)(nil)
 )
 
 func NewMailAccountResource() resource.Resource {
@@ -53,6 +58,8 @@ type mailAccountModel struct {
 	LocalPart        types.String `tfsdk:"local_part"`
 	Domain           types.String `tfsdk:"domain"`
 	Password         types.String `tfsdk:"password"`
+	PasswordWO       types.String `tfsdk:"password_wo"`
+	PasswordWOVer    types.Int64  `tfsdk:"password_wo_version"`
 	CopyAddresses    types.List   `tfsdk:"copy_addresses"`
 	SenderAliases    types.List   `tfsdk:"sender_aliases"`
 	Address          types.String `tfsdk:"address"`
@@ -174,6 +181,7 @@ func (r *mailAccountResource) Metadata(_ context.Context, req resource.MetadataR
 func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a mailbox hosted at all-inkl.com (KAS).",
+		Version:             1,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -203,14 +211,35 @@ func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest
 				},
 			},
 			"password": schema.StringAttribute{
-				Required:  true,
+				Optional:  true,
 				Sensitive: true,
-				MarkdownDescription: "Mailbox password. Write-only: the KAS API never returns passwords, so " +
-					"drift in the password is not detectable; changing the value here updates it. " +
-					"Prefer passing it via a variable with `sensitive = true` and note that, as with " +
-					"all Terraform secrets, the value is stored in the state file — protect your state accordingly.",
+				MarkdownDescription: "Legacy mailbox password, kept for existing configurations. The value is " +
+					"stored in the state; use `password_wo` instead. KAS never returns passwords, so drift is " +
+					"not detectable; changing the value updates it. Conflicts with `password_wo`.",
+				DeprecationMessage: "Use password_wo and password_wo_version: password is stored in the state.",
 				Validators: []validator.String{
 					stringvalidator.LengthAtLeast(8),
+					stringvalidator.ConflictsWith(path.MatchRoot("password_wo")),
+				},
+			},
+			"password_wo": schema.StringAttribute{
+				Optional:  true,
+				Sensitive: true,
+				WriteOnly: true,
+				MarkdownDescription: "Mailbox password, write-only: it is sent to KAS and never stored in the " +
+					"plan or state, so it can come from an ephemeral resource. Used on create and whenever " +
+					"`password_wo_version` changes; a changed value alone is not detected. Requires " +
+					"Terraform 1.11 or OpenTofu 1.11.",
+				Validators: []validator.String{
+					stringvalidator.LengthAtLeast(8),
+				},
+			},
+			"password_wo_version": schema.Int64Attribute{
+				Optional: true,
+				MarkdownDescription: "Any number; changing it sends `password_wo` to KAS again. Bump it to " +
+					"rotate the password.",
+				Validators: []validator.Int64{
+					int64validator.AlsoRequires(path.MatchRoot("password_wo")),
 				},
 			},
 			"copy_addresses": schema.ListAttribute{
@@ -317,9 +346,21 @@ func (r *mailAccountResource) Configure(_ context.Context, req resource.Configur
 	r.client = client
 }
 
-// ModifyPlan keeps spam_filters known when the filters do not change.
+// ModifyPlan requires a password on create and keeps spam_filters known
+// when the filters do not change.
 func (r *mailAccountResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	if req.State.Raw.IsNull() {
+		var pw, wo types.String
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password"), &pw)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password_wo"), &wo)...)
+		if !resp.Diagnostics.HasError() && pw.IsNull() && wo.IsNull() {
+			resp.Diagnostics.AddAttributeError(path.Root("password_wo"), "Missing mailbox password",
+				"Creating a mailbox needs password_wo (or the legacy password). To manage an existing "+
+					"mailbox without its password, import it.")
+		}
 		return
 	}
 	var plan, state mailAccountModel
@@ -352,6 +393,7 @@ func (r *mailAccountResource) Create(ctx context.Context, req resource.CreateReq
 
 	clients := listToStrings(ctx, plan.AllowedClients, &resp.Diagnostics)
 	responder := responderFromObject(ctx, plan.Responder, &resp.Diagnostics)
+	password := createPassword(ctx, plan.Password, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -363,7 +405,7 @@ func (r *mailAccountResource) Create(ctx context.Context, req resource.CreateReq
 		SenderAliases: aliases,
 		AllowNets:     clients,
 		Responder:     responder,
-	}, plan.Password.ValueString())
+	}, password.ValueString())
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create mail account", err.Error())
 		return
@@ -385,6 +427,21 @@ func (r *mailAccountResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// createPassword returns the legacy password or else the configured
+// password_wo, which the plan never carries.
+func createPassword(ctx context.Context, legacy types.String, config tfsdk.Config, diags *diag.Diagnostics) types.String {
+	if !legacy.IsNull() {
+		return legacy
+	}
+	var wo types.String
+	diags.Append(config.GetAttribute(ctx, path.Root("password_wo"), &wo)...)
+	if !diags.HasError() && wo.ValueString() == "" {
+		diags.AddAttributeError(path.Root("password_wo"), "Missing mailbox password",
+			"Creating a mailbox needs password_wo (or the legacy password).")
+	}
+	return wo
 }
 
 // existsUnmanaged reports a mailbox that exists at KAS but not in the state,
@@ -494,7 +551,13 @@ func (r *mailAccountResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	for _, u := range r.updates(ctx, state.ID.ValueString(), &plan, &state, &resp.Diagnostics) {
+	var wo types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("password_wo"), &wo)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	for _, u := range r.updates(ctx, state.ID.ValueString(), &plan, &state, wo, &resp.Diagnostics) {
 		if !u.changed {
 			continue
 		}
@@ -522,7 +585,8 @@ type mailUpdate struct {
 }
 
 // updates lists the KAS calls that move a mailbox from state to plan, in order.
-func (r *mailAccountResource) updates(ctx context.Context, login string, plan, state *mailAccountModel, diags *diag.Diagnostics) []mailUpdate {
+// wo is the configured password_wo, which the plan never carries.
+func (r *mailAccountResource) updates(ctx context.Context, login string, plan, state *mailAccountModel, wo types.String, diags *diag.Diagnostics) []mailUpdate {
 	mail := r.client.Mail
 	// list converts a list attribute first; a conversion error lands in diags.
 	list := func(l types.List, call func([]string) error) func() error {
@@ -535,8 +599,15 @@ func (r *mailAccountResource) updates(ctx context.Context, login string, plan, s
 		}
 	}
 	return []mailUpdate{
-		{!plan.Password.Equal(state.Password), "Failed to update mailbox password", func() error {
+		// A removed password leaves the KAS password as it is.
+		{!plan.Password.IsNull() && !plan.Password.Equal(state.Password), "Failed to update mailbox password", func() error {
 			return mail.UpdatePassword(ctx, login, plan.Password.ValueString())
+		}},
+		{!plan.PasswordWOVer.IsNull() && !plan.PasswordWOVer.Equal(state.PasswordWOVer), "Failed to update mailbox password", func() error {
+			if wo.IsNull() || wo.IsUnknown() {
+				return errors.New("password_wo_version changed but password_wo is not set")
+			}
+			return mail.UpdatePassword(ctx, login, wo.ValueString())
 		}},
 		{!plan.CopyAddresses.Equal(state.CopyAddresses), "Failed to update copy addresses", list(plan.CopyAddresses, func(v []string) error {
 			return mail.UpdateCopyAddresses(ctx, login, v)
@@ -583,8 +654,39 @@ func (r *mailAccountResource) Delete(ctx context.Context, req resource.DeleteReq
 }
 
 // ImportState supports `terraform import allinkl_mail_account.info m1234567`.
-// After import the next apply sets the password to the configured value,
-// because the API cannot read existing passwords.
+// Without a password in the configuration the KAS password stays as it is;
+// `password` or `password_wo_version` set it on the next apply.
 func (r *mailAccountResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
+// UpgradeState moves version 0 state (provider 0.4.x and older, password
+// required) to version 1. The upgrader cannot see the configuration, so it
+// drops the stored password: configurations with password_wo or without a
+// password keep none, and a legacy password is set again on the next apply.
+func (r *mailAccountResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{
+		0: {StateUpgrader: upgradeMailAccountV0},
+	}
+}
+
+func upgradeMailAccountV0(_ context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+	if req.RawState == nil {
+		resp.Diagnostics.AddError("Missing prior state", "The mail account has no state to upgrade.")
+		return
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(req.RawState.JSON, &raw); err != nil {
+		resp.Diagnostics.AddError("Unreadable prior state", "The mail account state is not a JSON object.")
+		return
+	}
+	for _, k := range []string{"password", "password_wo", "password_wo_version"} {
+		raw[k] = json.RawMessage("null")
+	}
+	out, err := json.Marshal(raw)
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to upgrade state", err.Error())
+		return
+	}
+	resp.DynamicValue = &tfprotov6.DynamicValue{JSON: out}
 }

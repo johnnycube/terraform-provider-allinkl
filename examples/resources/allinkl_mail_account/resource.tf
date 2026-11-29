@@ -1,8 +1,16 @@
+# A generated password that never reaches the plan or state: the ephemeral
+# resource feeds password_wo, and the same value can go to a secret store
+# through another write-only attribute in the same apply.
+ephemeral "random_password" "info" {
+  length = 32
+}
+
 resource "allinkl_mail_account" "info" {
-  local_part     = "info"
-  domain         = "example.com"
-  password       = var.mailbox_password
-  copy_addresses = ["archive@example.org"]
+  local_part          = "info"
+  domain              = "example.com"
+  password_wo         = ephemeral.random_password.info.result
+  password_wo_version = 1 # bump to rotate
+  copy_addresses      = ["archive@example.org"]
 
   # Addresses this mailbox may send from. Receiving under an alias
   # is a separate allinkl_mail_forward.
@@ -13,12 +21,17 @@ resource "allinkl_mail_account" "info" {
   filters = ["rspamd", "spamc_move:move=Junk"]
 }
 
-# A mailbox that only the office network and webmail may access, with an
+# An existing mailbox adopted without its password: KAS keeps the password it
+# has. Only the office network and webmail may access it, with an
 # out-of-office reply for a fixed window.
+import {
+  to = allinkl_mail_account.office
+  id = "m1234567"
+}
+
 resource "allinkl_mail_account" "office" {
   local_part      = "office"
   domain          = "example.com"
-  password        = var.office_password
   allowed_clients = ["203.0.113.0/24", "webmail"]
 
   responder = {
