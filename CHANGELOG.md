@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 (2026-11-29)
 
 Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.
 
