@@ -9,9 +9,11 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
@@ -79,6 +81,115 @@ resource "allinkl_dns_record" "www" {
 				return fmt.Errorf("expected all records destroyed, %d left", n)
 			}
 			return nil
+		},
+	})
+}
+
+// TestAccDNSRecord_updateInPlace changes name, data and aux of a record and
+// asserts that KAS updated it rather than Terraform replacing it.
+func TestAccDNSRecord_updateInPlace(t *testing.T) {
+	backend := startFakeKAS(t)
+	var id string
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccProviderConfig + `
+resource "allinkl_dns_record" "mx" {
+  zone = "example.com"
+  name = ""
+  type = "MX"
+  data = "mx1.example.com"
+  aux  = 10
+}`,
+				Check: func(s *terraform.State) error {
+					id = s.RootModule().Resources["allinkl_dns_record.mx"].Primary.ID
+					return nil
+				},
+			},
+			{
+				Config: testAccProviderConfig + `
+resource "allinkl_dns_record" "mx" {
+  zone = "example.com"
+  name = "mail"
+  type = "MX"
+  data = "mx2.example.com"
+  aux  = 20
+}`,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("allinkl_dns_record.mx", plancheck.ResourceActionUpdate),
+					},
+				},
+				Check: resource.ComposeAggregateTestCheckFunc(
+					func(s *terraform.State) error {
+						if got := s.RootModule().Resources["allinkl_dns_record.mx"].Primary.ID; got != id {
+							return fmt.Errorf("record id changed from %s to %s", id, got)
+						}
+						return nil
+					},
+					resource.TestCheckResourceAttr("allinkl_dns_record.mx", "name", "mail"),
+					resource.TestCheckResourceAttr("allinkl_dns_record.mx", "data", "mx2.example.com"),
+					resource.TestCheckResourceAttr("allinkl_dns_record.mx", "aux", "20"),
+					checkCount(backend, "dns", 1),
+				),
+			},
+		},
+		CheckDestroy: checkCount(backend, "dns", 0),
+	})
+}
+
+// TestAccDNSRecord_normalizedData has KAS report the configured target with a
+// trailing dot. The state keeps the configured spelling and the plan stays
+// empty.
+func TestAccDNSRecord_normalizedData(t *testing.T) {
+	backend := startFakeKAS(t)
+	config := testAccProviderConfig + `
+resource "allinkl_dns_record" "alias" {
+  zone = "example.com"
+  name = "alias"
+  type = "CNAME"
+  data = "target.example.com"
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: func(s *terraform.State) error {
+					id := s.RootModule().Resources["allinkl_dns_record.alias"].Primary.ID
+					if !backend.SetDNSData(id, "target.example.com.") {
+						return fmt.Errorf("record %s not in the backend", id)
+					}
+					return nil
+				},
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+				Check: resource.TestCheckResourceAttr("allinkl_dns_record.alias", "data", "target.example.com"),
+			},
+		},
+	})
+}
+
+func TestAccDNSRecord_lowercaseType(t *testing.T) {
+	startFakeKAS(t)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: testAccProviderConfig + `
+resource "allinkl_dns_record" "www" {
+  zone = "example.com"
+  name = "www"
+  type = "a"
+  data = "203.0.113.10"
+}`,
+				ExpectError: regexp.MustCompile("must be a DNS record type in uppercase"),
+			},
 		},
 	})
 }

@@ -38,6 +38,9 @@ Every Go file carries the MPL-2.0 Exhibit A header; add it to new files:
 - Acceptance tests (`make testacc`) need a `terraform` or `tofu` binary but no
   real KAS credentials — they use the in-process fake server.
 - Commit messages follow Conventional Commits; the commit-msg hook checks them.
+- Releases are signed in the `release` environment, which holds the GPG
+  secrets; pushing a `v*` tag starts the run, and a reviewer approves it.
+  [SECURITY.md](SECURITY.md#release-signing) describes the setup.
 
 ## Prose
 

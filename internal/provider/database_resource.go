@@ -135,6 +135,10 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 	tflog.Debug(ctx, "created database", map[string]any{"id": login})
+	plan.ID = types.StringValue(login)
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
 	d, err := r.client.Databases.Get(ctx, login)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read database after creation", err.Error())

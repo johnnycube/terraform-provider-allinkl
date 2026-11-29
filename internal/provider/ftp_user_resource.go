@@ -137,6 +137,9 @@ func (r *ftpUserResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 	plan.ID = types.StringValue(login)
 	tflog.Debug(ctx, "created FTP user", map[string]any{"id": login})
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
 	u, err := r.client.FTP.Get(ctx, login)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read FTP user after creation", err.Error())

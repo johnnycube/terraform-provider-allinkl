@@ -372,6 +372,9 @@ func (r *mailAccountResource) Create(ctx context.Context, req resource.CreateReq
 	plan.ID = types.StringValue(login)
 	plan.Address = types.StringValue(address)
 	tflog.Debug(ctx, "created mail account", map[string]any{"id": login, "address": address})
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
 
 	r.applyAfterCreate(ctx, login, &plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {

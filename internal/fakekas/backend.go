@@ -46,6 +46,8 @@ type Backend struct {
 
 	nextDDNSID int
 	ddnsUsers  map[string]*DDNSUser
+
+	faults map[string]string // action -> fault code for its next call
 }
 
 // Account is a mailbox.
@@ -126,6 +128,7 @@ func New() *Backend {
 		cronjobs:   map[string]*Cronjob{},
 		nextDDNSID: 1,
 		ddnsUsers:  map[string]*DDNSUser{},
+		faults:     map[string]string{},
 	}
 }
 
@@ -228,7 +231,21 @@ func (b *Backend) Handle(action string, params map[string]any) (string, string) 
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if fault, ok := b.faults[action]; ok {
+		delete(b.faults, action)
+		return "", fault
+	}
 	return h(b, request(params))
+}
+
+// FailNext makes the next call of action answer with fault instead of
+// running it. Tests use it to fail one step of a multi-call operation, such as
+// the read-back after a create. Pick a fault the client does not retry —
+// `flood_protection` and session faults are retried.
+func (b *Backend) FailNext(action, fault string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.faults[action] = fault
 }
 
 // --- DNS -------------------------------------------------------------
@@ -812,6 +829,45 @@ func (b *Backend) Count(kind string) int {
 	panic("fakekas: unknown kind " + kind)
 }
 
+// Remove deletes an object behind the provider's back, as a change made in
+// the KAS panel would: kind is one of the kinds Count takes, key the record
+// id, login, source address or host name. It reports whether the object
+// existed.
+func (b *Backend) Remove(kind, key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var exists bool
+	switch kind {
+	case "dns":
+		_, exists = b.dnsRecords[key]
+		delete(b.dnsRecords, key)
+	case "accounts":
+		_, exists = b.accounts[key]
+		delete(b.accounts, key)
+	case "forwards":
+		_, exists = b.forwards[key]
+		delete(b.forwards, key)
+	case "subdomains":
+		_, exists = b.subdomains[key]
+		delete(b.subdomains, key)
+	case "ftp":
+		_, exists = b.ftpUsers[key]
+		delete(b.ftpUsers, key)
+	case "databases":
+		_, exists = b.databases[key]
+		delete(b.databases, key)
+	case "cronjobs":
+		_, exists = b.cronjobs[key]
+		delete(b.cronjobs, key)
+	case "ddns":
+		_, exists = b.ddnsUsers[key]
+		delete(b.ddnsUsers, key)
+	default:
+		panic("fakekas: unknown kind " + kind)
+	}
+	return exists
+}
+
 // PasswordOf returns the password the API last received for a mailbox, FTP,
 // database or DDNS login, or "".
 func (b *Backend) PasswordOf(login string) string {
@@ -864,6 +920,18 @@ func (b *Backend) SeedDNSRecord(name, typ, data, aux string) {
 	id := strconv.Itoa(b.nextDNSID)
 	b.nextDNSID++
 	b.dnsRecords[id] = map[string]string{"name": name, "type": typ, "data": data, "aux": aux}
+}
+
+// SetDNSData changes the payload of a record behind the provider's back, as
+// KAS does when it normalizes a value. It reports whether the record exists.
+func (b *Backend) SetDNSData(id, data string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec, ok := b.dnsRecords[id]
+	if ok {
+		rec["data"] = data
+	}
+	return ok
 }
 
 // SeedDomain adds a domain with the given document root.

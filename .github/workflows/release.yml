@@ -10,6 +10,10 @@ permissions:
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    # GPG_PRIVATE_KEY and GPG_PASSPHRASE are secrets of this environment, not
+    # of the repository: only a run the environment admits (reviewers, tag
+    # rule for v*) can sign. See SECURITY.md.
+    environment: release
     timeout-minutes: 45
     permissions:
       contents: write       # create the release and upload assets

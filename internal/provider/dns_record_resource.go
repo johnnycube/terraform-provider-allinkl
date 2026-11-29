@@ -53,6 +53,64 @@ type dnsRecordModel struct {
 	Aux  types.Int64  `tfsdk:"aux"`
 }
 
+// fill copies the record KAS reports into the model. Name and data keep the
+// value already in the model when it denotes the same thing, so that a
+// spelling KAS normalizes — a trailing dot, TXT quotes, letter case — neither
+// shows as drift nor fails the apply as an inconsistent result. The type is
+// taken as reported; the schema accepts uppercase only, which is how KAS
+// reports it.
+func (m *dnsRecordModel) fill(rec *kasapi.DNSRecord) {
+	keep := func(cur types.String, api string, equal func(a, b string) bool) types.String {
+		if !cur.IsNull() && !cur.IsUnknown() && equal(cur.ValueString(), api) {
+			return cur
+		}
+		return types.StringValue(api)
+	}
+	m.Type = types.StringValue(rec.Type)
+	m.Name = keep(m.Name, rec.Name, dnsNameEqual)
+	m.Data = keep(m.Data, rec.Data, func(a, b string) bool { return dnsDataEqual(rec.Type, a, b) })
+	m.Aux = types.Int64Value(int64(rec.Aux))
+}
+
+// dnsNameEqual reports whether two record names denote the same owner name:
+// DNS names compare case-insensitively, and a trailing dot does not change a
+// name relative to the zone. The apex is the empty name or `@`.
+func dnsNameEqual(a, b string) bool {
+	norm := func(s string) string {
+		s = strings.TrimSuffix(s, ".")
+		if s == "@" {
+			return ""
+		}
+		return s
+	}
+	return strings.EqualFold(norm(a), norm(b))
+}
+
+// dnsDataEqual reports whether two payloads of a record of type typ are the
+// same record data. Host name targets (CNAME, MX, NS, PTR, SRV, DNAME) ignore a
+// trailing dot and letter case; TXT ignores the quotes around the whole
+// value. Any other type compares exactly.
+func dnsDataEqual(typ, a, b string) bool {
+	if a == b {
+		return true
+	}
+	switch strings.ToUpper(typ) {
+	case "CNAME", "MX", "NS", "PTR", "SRV", "DNAME":
+		return strings.EqualFold(strings.TrimSuffix(a, "."), strings.TrimSuffix(b, "."))
+	case "TXT":
+		return unquote(a) == unquote(b)
+	}
+	return false
+}
+
+// unquote removes one pair of double quotes around s.
+func unquote(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
 func (r *dnsRecordResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_dns_record"
 }
@@ -69,8 +127,10 @@ func (r *dnsRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 				},
 			},
 			"zone": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Zone host, e.g. `example.com`. Changing it forces a new record.",
+				Required: true,
+				MarkdownDescription: "Registered domain the zone belongs to, e.g. `example.com` — KAS addresses a zone by the domain as registered, " +
+					"not by a subdomain. A record below a subdomain goes into `name` with dots, e.g. `zone = \"example.com\"` with " +
+					"`name = \"_acme-challenge.www\"`. Changing it forces a new record.",
 				Validators: []validator.String{
 					stringvalidator.LengthAtLeast(3),
 				},
@@ -86,14 +146,15 @@ func (r *dnsRecordResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			},
 			"type": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Record type: A, AAAA, CNAME, MX, TXT, SRV, NS, CAA, ... The KAS API cannot change the type in place, so changing it forces a new record.",
+				MarkdownDescription: "Record type in uppercase: A, AAAA, CNAME, MX, TXT, SRV, NS, CAA, ... The KAS API cannot change the type in place, so changing it forces a new record.",
 				Validators: []validator.String{
-					// Permissive on purpose: KAS adds types over time. This only
-					// rejects clearly malformed input (lowercase is normalized
-					// by the API layer).
+					// Permissive on purpose: KAS adds types over time. Uppercase
+					// only, because KAS stores and reports the type in uppercase;
+					// a lowercase value would differ from the state on every plan
+					// and force a replacement.
 					stringvalidator.RegexMatches(
-						regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,15}$`),
-						"must be a DNS record type such as A, AAAA, CNAME, MX, TXT, SRV, CAA",
+						regexp.MustCompile(`^[A-Z][A-Z0-9]{0,15}$`),
+						"must be a DNS record type in uppercase, such as A, AAAA, CNAME, MX, TXT, SRV, CAA",
 					),
 				},
 				PlanModifiers: []planmodifier.String{
@@ -154,6 +215,15 @@ func (r *dnsRecordResource) Create(ctx context.Context, req resource.CreateReque
 
 	plan.ID = types.StringValue(id)
 	tflog.Debug(ctx, "created DNS record", map[string]any{"id": plan.ID.ValueString()})
+	if resp.Diagnostics.Append(saveCreated(ctx, &resp.State, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
+	rec, err := r.client.DNS.Get(ctx, plan.Zone.ValueString(), id)
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to read DNS record after creation", err.Error())
+		return
+	}
+	plan.fill(rec)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -172,15 +242,21 @@ func (r *dnsRecordResource) Read(ctx context.Context, req resource.ReadRequest, 
 		resp.State.RemoveResource(ctx)
 		return
 	}
+	if errors.Is(err, kasapi.ErrZoneNotFound) {
+		// A missing zone says nothing about the record: keep it in state
+		// rather than plan a recreate for every record of the zone.
+		resp.Diagnostics.AddError("DNS zone not found",
+			fmt.Sprintf("KAS reports no zone %q for this account. The record stays in state. "+
+				"Check that the provider uses the KAS account that holds the domain and that "+
+				"zone is the registered domain, not a subdomain: %s", state.Zone.ValueString(), err))
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to read DNS record", err.Error())
 		return
 	}
 
-	state.Name = types.StringValue(rec.Name)
-	state.Type = types.StringValue(rec.Type)
-	state.Data = types.StringValue(rec.Data)
-	state.Aux = types.Int64Value(int64(rec.Aux))
+	state.fill(rec)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -206,6 +282,12 @@ func (r *dnsRecordResource) Update(ctx context.Context, req resource.UpdateReque
 
 	plan.ID = state.ID
 	tflog.Debug(ctx, "updated DNS record", map[string]any{"id": plan.ID.ValueString()})
+	rec, err := r.client.DNS.Get(ctx, plan.Zone.ValueString(), plan.ID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to read DNS record after update", err.Error())
+		return
+	}
+	plan.fill(rec)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
