@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.5.1 (2026-11-30)
+
+Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.
+
+Changed:
+
+- `allinkl_mail_account.password` is no longer deprecated. It is the option
+  for Terraform and OpenTofu before 1.11 and for configurations that accept
+  the password in an encrypted state; `password_wo` stays the recommendation
+  where it is available. The documentation describes both, including a
+  password of your own from a sensitive variable.
+
 ## v0.5.0 (2026-11-29)
 
 Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.

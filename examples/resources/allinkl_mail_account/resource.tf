@@ -40,3 +40,29 @@ resource "allinkl_mail_account" "office" {
     end   = "2027-01-04T00:00:00+01:00"
   }
 }
+
+# A password you choose, e.g. from terraform.tfvars, still write-only.
+variable "sales_password" {
+  type      = string
+  sensitive = true
+}
+
+resource "allinkl_mail_account" "sales" {
+  local_part          = "sales"
+  domain              = "example.com"
+  password_wo         = var.sales_password
+  password_wo_version = 1 # bump after changing the variable
+}
+
+# The same with password, for Terraform/OpenTofu before 1.11. The value is
+# stored in the plan and state.
+variable "support_password" {
+  type      = string
+  sensitive = true
+}
+
+resource "allinkl_mail_account" "support" {
+  local_part = "support"
+  domain     = "example.com"
+  password   = var.support_password
+}

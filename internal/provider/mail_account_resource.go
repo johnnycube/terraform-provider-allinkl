@@ -213,10 +213,9 @@ func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest
 			"password": schema.StringAttribute{
 				Optional:  true,
 				Sensitive: true,
-				MarkdownDescription: "Legacy mailbox password, kept for existing configurations. The value is " +
-					"stored in the state; use `password_wo` instead. KAS never returns passwords, so drift is " +
-					"not detectable; changing the value updates it. Conflicts with `password_wo`.",
-				DeprecationMessage: "Use password_wo and password_wo_version: password is stored in the state.",
+				MarkdownDescription: "Mailbox password, stored in the plan and state. Works with any Terraform " +
+					"or OpenTofu version; prefer `password_wo` where available. KAS never returns passwords, so " +
+					"drift is not detectable; changing the value updates it. Conflicts with `password_wo`.",
 				Validators: []validator.String{
 					stringvalidator.LengthAtLeast(8),
 					stringvalidator.ConflictsWith(path.MatchRoot("password_wo")),
