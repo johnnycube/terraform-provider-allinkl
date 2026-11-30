@@ -96,8 +96,11 @@ mail under an alias, create an `allinkl_mail_forward` pointing at the mailbox.
 `password_wo` is a write-only argument (Terraform or OpenTofu 1.11+): it reaches
 KAS but never the plan or state, so it can come from an ephemeral resource.
 KAS never returns a password, so a new value takes effect only when
-`password_wo_version` changes. The legacy `password` still works but is stored
-in state. Creating a mailbox needs one of the two.
+`password_wo_version` changes. The value can be generated or your own, for
+example from a sensitive variable set in `terraform.tfvars`. `password` is the
+alternative for older Terraform/OpenTofu versions: it applies a changed value
+directly but stores it in the plan and state. Creating a mailbox needs one of
+the two.
 
 Import: `terraform import allinkl_mail_account.info m1234567` (or an `import`
 block) and `terraform import allinkl_mail_forward.sales sales@example.com`. An
