@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## v1.0.0 (2026-12-01)
 
-Built on [kasapi](https://github.com/johnnycube/kasapi) v1.0.0, whose API is
-stable from here on. The KAS requests are unchanged: updates still send every
-field the resource manages. The schema changes below are the last ones before
-the 1.0.0 compatibility promise.
+The first stable release: from here on, resource and data source schemas
+follow semantic versioning, and a breaking schema change needs a major
+version. Built on [kasapi](https://github.com/johnnycube/kasapi) v1.0.0. The
+KAS requests are unchanged: updates still send every field the resource
+manages.
 
 Breaking — rewrite the configuration once:
 
