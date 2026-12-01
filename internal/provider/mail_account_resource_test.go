@@ -35,7 +35,7 @@ resource "allinkl_mail_account" "info" {
 					resource.TestCheckResourceAttrSet("allinkl_mail_account.info", "id"),
 					resource.TestCheckResourceAttr("allinkl_mail_account.info", "address", "info@example.com"),
 					resource.TestCheckResourceAttr("allinkl_mail_account.info", "copy_addresses.#", "1"),
-					resource.TestCheckResourceAttr("allinkl_mail_account.info", "sender_aliases.0", "contact@example.com"),
+					resource.TestCheckTypeSetElemAttr("allinkl_mail_account.info", "sender_aliases.*", "contact@example.com"),
 					func(_ *terraform.State) error {
 						if got := backend.PasswordOf(backend.FirstAccountLogin()); got != "first-Passw0rd" {
 							return fmt.Errorf("API received password %q", got)
@@ -80,7 +80,10 @@ resource "allinkl_mail_account" "info" {
   state             = "receive_disabled"
   allowed_clients   = ["203.0.113.0/24", "webmail"]
   webmail_autologin = false
-  filters           = ["greyl", "spamc_move:move=Junk"]
+  filters = [
+    { name = "greyl" },
+    { name = "spamc_move", action = "move", target = "Junk" },
+  ]
   responder = {
     text         = "Back in February."
     content_type = "html"
@@ -96,7 +99,9 @@ resource "allinkl_mail_account" "info" {
 					resource.TestCheckResourceAttr("allinkl_mail_account.info", "responder.text", "Back in February."),
 					resource.TestCheckResourceAttr("allinkl_mail_account.info", "responder.start", "2026-01-01T00:00:00Z"),
 					resource.TestCheckResourceAttr("allinkl_mail_account.info", "spam_filters.#", "2"),
-					resource.TestCheckResourceAttr("allinkl_mail_account.info", "spam_filters.1", "spamc_move:move=Junk"),
+					resource.TestCheckTypeSetElemAttr("allinkl_mail_account.info", "spam_filters.*", "spamc_move:move=Junk"),
+					resource.TestCheckTypeSetElemNestedAttrs("allinkl_mail_account.info", "filters.*",
+						map[string]string{"name": "spamc_move", "action": "move", "target": "Junk"}),
 				),
 			},
 			// Everything back to the defaults: responder off, filters removed
@@ -123,6 +128,13 @@ resource "allinkl_mail_account" "info" {
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{"password", "filters"},
 			},
+			importBlockStep("allinkl_mail_account.info", testAccProviderConfig+`
+resource "allinkl_mail_account" "info" {
+  local_part     = "info"
+  domain         = "example.com"
+  copy_addresses = ["backup@example.org", "archive@example.org"]
+  sender_aliases = ["hello@example.com", "contact@example.com"]
+}`, ""),
 		},
 		CheckDestroy: func(_ *terraform.State) error {
 			if n := backend.Count("accounts"); n != 0 {

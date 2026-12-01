@@ -75,6 +75,13 @@ resource "allinkl_dns_record" "www" {
 					return "example.com/" + rs.Primary.ID, nil
 				},
 			},
+			func() resource.TestStep {
+				step := importBlockStep("allinkl_dns_record.www", "", "")
+				step.ImportStateIdFunc = func(s *terraform.State) (string, error) {
+					return "example.com/" + s.RootModule().Resources["allinkl_dns_record.www"].Primary.ID, nil
+				}
+				return step
+			}(),
 		},
 		CheckDestroy: func(_ *terraform.State) error {
 			if n := backend.Count("dns"); n != 0 {

@@ -869,7 +869,7 @@ func (b *Backend) Remove(kind, key string) bool {
 }
 
 // PasswordOf returns the password the API last received for a mailbox, FTP,
-// database or DDNS login, or "".
+// database or DDNS login, or the HTTP password of a cronjob id, or "".
 func (b *Backend) PasswordOf(login string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -884,6 +884,9 @@ func (b *Backend) PasswordOf(login string) string {
 	}
 	if u, ok := b.ddnsUsers[login]; ok {
 		return u.Password
+	}
+	if c, ok := b.cronjobs[login]; ok {
+		return c.Fields["http_password"]
 	}
 	return ""
 }
@@ -993,6 +996,17 @@ func (b *Backend) SeedDDNSUser(zone, label, ip string) string {
 	b.nextDDNSID++
 	b.ddnsUsers[login] = &DDNSUser{Comment: label, Zone: zone, Label: label, IP: ip, DualStack: "N"}
 	return login
+}
+
+// SetDDNSAddress moves the host of a dynamic DNS login, as its client does.
+func (b *Backend) SetDDNSAddress(host, ip string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, u := range b.ddnsUsers {
+		if u.Label+"."+u.Zone == host {
+			u.IP = ip
+		}
+	}
 }
 
 // --- helpers --------------------------------------------------------------------

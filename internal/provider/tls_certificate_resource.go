@@ -36,7 +36,10 @@ var (
 	_ resource.Resource                = (*tlsCertificateResource)(nil)
 	_ resource.ResourceWithConfigure   = (*tlsCertificateResource)(nil)
 	_ resource.ResourceWithImportState = (*tlsCertificateResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*tlsCertificateResource)(nil)
 )
+
+var tlsPrivateKey = secret{name: "private_key", what: "private key", required: true}
 
 func NewTLSCertificateResource() resource.Resource {
 	return &tlsCertificateResource{}
@@ -51,6 +54,8 @@ type tlsCertificateModel struct {
 	Host        types.String `tfsdk:"host"`
 	Certificate types.String `tfsdk:"certificate"`
 	PrivateKey  types.String `tfsdk:"private_key"`
+	KeyWO       types.String `tfsdk:"private_key_wo"`
+	KeyWOVer    types.Int64  `tfsdk:"private_key_wo_version"`
 	Bundle      types.String `tfsdk:"bundle"`
 	CSR         types.String `tfsdk:"csr"`
 	Active      types.Bool   `tfsdk:"active"`
@@ -100,78 +105,79 @@ func (r *tlsCertificateResource) Schema(_ context.Context, _ resource.SchemaRequ
 	pem := func(block string) validator.String {
 		return stringvalidator.RegexMatches(pemBlockRe(block), "must be PEM-encoded ("+block+")")
 	}
+	attrs := tlsPrivateKey.attributes("PEM-encoded private key of the certificate.", pem("PRIVATE KEY"))
+	for k, v := range map[string]schema.Attribute{
+		"id": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "The host name.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"host": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Domain or subdomain the certificate is installed on. Changing it forces a new resource.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(3)},
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+		},
+		"certificate": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "PEM-encoded certificate. It must name the host.",
+			Validators:          []validator.String{pem("CERTIFICATE")},
+		},
+		"bundle": schema.StringAttribute{
+			Optional:            true,
+			MarkdownDescription: "PEM-encoded intermediate certificates.",
+			Validators:          []validator.String{pem("CERTIFICATE")},
+		},
+		"csr": schema.StringAttribute{
+			Optional:            true,
+			MarkdownDescription: "PEM-encoded signing request. KAS stores it; it does not affect the served certificate.",
+			Validators:          []validator.String{pem("CERTIFICATE REQUEST")},
+		},
+		"active": schema.BoolAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             booldefault.StaticBool(true),
+			MarkdownDescription: "Whether the certificate is served.",
+		},
+		"force_https": schema.BoolAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             booldefault.StaticBool(false),
+			MarkdownDescription: "Redirect HTTP requests to HTTPS with a 301.",
+		},
+		"hsts_max_age": schema.Int64Attribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             int64default.StaticInt64(-1),
+			MarkdownDescription: "Strict-Transport-Security max-age in seconds; `-1` turns HSTS off.",
+			Validators:          []validator.Int64{int64validator.AtLeast(-1)},
+		},
+		"type": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "Certificate type as KAS names it.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"lets_encrypt": schema.BoolAttribute{
+			Computed:            true,
+			MarkdownDescription: "Whether KAS reports a Let's Encrypt certificate issued through the panel. `true` means the panel took over the host.",
+			PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+		},
+	} {
+		attrs[k] = v
+	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Installs a TLS certificate on a domain or subdomain hosted at all-inkl.com (KAS) and sets " +
 			"the HTTPS redirect and HSTS. The certificate is one you bring, for example from an ACME client that " +
 			"solved the DNS-01 challenge with `allinkl_dns_record`. The KAS API cannot request a Let's Encrypt " +
 			"certificate; that switch exists in the KAS panel only. Destroying the resource deactivates the " +
 			"certificate; KAS keeps it stored.",
-		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "The host name.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"host": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Domain or subdomain the certificate is installed on. Changing it forces a new resource.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(3)},
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
-			"certificate": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "PEM-encoded certificate. It must name the host.",
-				Validators:          []validator.String{pem("CERTIFICATE")},
-			},
-			"private_key": schema.StringAttribute{
-				Required:  true,
-				Sensitive: true,
-				MarkdownDescription: "PEM-encoded private key of the certificate. Write-only: KAS never returns it, so drift " +
-					"is not detectable; changing the value re-installs the pair. As with all Terraform secrets, " +
-					"the value is stored in the state file.",
-				Validators: []validator.String{pem("PRIVATE KEY")},
-			},
-			"bundle": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "PEM-encoded intermediate certificates.",
-				Validators:          []validator.String{pem("CERTIFICATE")},
-			},
-			"csr": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "PEM-encoded signing request. KAS stores it; it does not affect the served certificate.",
-				Validators:          []validator.String{pem("CERTIFICATE REQUEST")},
-			},
-			"active": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(true),
-				MarkdownDescription: "Whether the certificate is served.",
-			},
-			"force_https": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "Redirect HTTP requests to HTTPS with a 301.",
-			},
-			"hsts_max_age": schema.Int64Attribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             int64default.StaticInt64(-1),
-				MarkdownDescription: "Strict-Transport-Security max-age in seconds; `-1` turns HSTS off.",
-				Validators:          []validator.Int64{int64validator.AtLeast(-1)},
-			},
-			"type": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "Certificate type as KAS names it.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"lets_encrypt": schema.BoolAttribute{
-				Computed:            true,
-				MarkdownDescription: "Whether KAS reports a Let's Encrypt certificate issued through the panel. `true` means the panel took over the host.",
-				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
-			},
-		},
+		Attributes: attrs,
 	}
+}
+
+// ModifyPlan requires a private key on create.
+func (r *tlsCertificateResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	tlsPrivateKey.requireOnCreate(ctx, req, resp)
 }
 
 func (r *tlsCertificateResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -203,11 +209,11 @@ func (r *tlsCertificateResource) update(ctx context.Context, m *tlsCertificateMo
 	m.fill(t)
 }
 
-func (m tlsCertificateModel) fullUpdate() kasapi.TLSUpdate {
+func (m tlsCertificateModel) fullUpdate(key string) kasapi.TLSUpdate {
 	active, force, hsts := m.Active.ValueBool(), m.ForceHTTPS.ValueBool(), int(m.HSTSMaxAge.ValueInt64())
 	return kasapi.TLSUpdate{
 		Certificate: m.Certificate.ValueString(),
-		Key:         m.PrivateKey.ValueString(),
+		Key:         key,
 		Bundle:      m.Bundle.ValueString(),
 		CSR:         m.CSR.ValueString(),
 		Active:      &active,
@@ -222,7 +228,11 @@ func (r *tlsCertificateResource) Create(ctx context.Context, req resource.Create
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	r.update(ctx, &plan, plan.fullUpdate(), &resp.Diagnostics)
+	key := tlsPrivateKey.value(ctx, plan.PrivateKey, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	r.update(ctx, &plan, plan.fullUpdate(key), &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -261,8 +271,22 @@ func (r *tlsCertificateResource) Update(ctx context.Context, req resource.Update
 	// Certificate and key travel together; settings go alone when the
 	// material is unchanged.
 	var u kasapi.TLSUpdate
-	if !samePEM(plan.Certificate.ValueString(), state.Certificate.ValueString()) || !plan.PrivateKey.Equal(state.PrivateKey) {
-		u.Certificate, u.Key = plan.Certificate.ValueString(), plan.PrivateKey.ValueString()
+	key, keyChanged := tlsPrivateKey.changed(ctx, plan.PrivateKey, state.PrivateKey, plan.KeyWOVer, state.KeyWOVer, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !samePEM(plan.Certificate.ValueString(), state.Certificate.ValueString()) || keyChanged {
+		if !keyChanged {
+			key = tlsPrivateKey.value(ctx, plan.PrivateKey, req.Config, &resp.Diagnostics)
+		}
+		if !resp.Diagnostics.HasError() && key == "" {
+			resp.Diagnostics.AddAttributeError(path.Root("private_key_wo"), "Missing private key",
+				"KAS installs certificate and key together; a new certificate needs private_key_wo or private_key.")
+		}
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		u.Certificate, u.Key = plan.Certificate.ValueString(), key
 	}
 	if !samePEM(plan.Bundle.ValueString(), state.Bundle.ValueString()) {
 		u.Bundle = plan.Bundle.ValueString()
@@ -311,8 +335,9 @@ func (r *tlsCertificateResource) Delete(ctx context.Context, req resource.Delete
 }
 
 // ImportState supports `terraform import allinkl_tls_certificate.www www.example.com`.
-// KAS returns the certificate but never the key, so the next apply
-// re-installs the pair from the configuration.
+// KAS returns the certificate but never the key. Without a key in the
+// configuration the installed pair stays as it is; `private_key` or
+// `private_key_wo_version` re-install it on the next apply.
 func (r *tlsCertificateResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("host"), req.ID)...)

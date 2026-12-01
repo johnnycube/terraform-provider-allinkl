@@ -34,10 +34,10 @@ output "example_com_uses_lets_encrypt" {
 
 ### Optional
 
-- `active` (Boolean) Whether the host is served.
+- `active` (Boolean) Whether the host is served. Left unset, the domain keeps its current value.
 - `path` (String) Document root path relative to the account root, or the redirect target URL when `redirect_status` is set.
 - `php_version` (String) PHP version the host runs, e.g. `8.4`. Left unset, KAS chooses; the API documents 7.1 as its default.
-- `redirect_status` (Number) Redirect status: `0` (no redirect), `301`, `302` or `307`. With a redirect, `path` holds the target URL.
+- `redirect_status` (Number) Redirect status: `0` (no redirect), `301`, `302` or `307`. With a redirect, `path` holds the target URL. Left unset, the domain keeps its current value.
 
 ### Read-Only
 

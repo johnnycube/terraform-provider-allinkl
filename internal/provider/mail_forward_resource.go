@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -28,9 +28,10 @@ import (
 )
 
 var (
-	_ resource.Resource                = (*mailForwardResource)(nil)
-	_ resource.ResourceWithConfigure   = (*mailForwardResource)(nil)
-	_ resource.ResourceWithImportState = (*mailForwardResource)(nil)
+	_ resource.Resource                 = (*mailForwardResource)(nil)
+	_ resource.ResourceWithConfigure    = (*mailForwardResource)(nil)
+	_ resource.ResourceWithImportState  = (*mailForwardResource)(nil)
+	_ resource.ResourceWithUpgradeState = (*mailForwardResource)(nil)
 )
 
 func NewMailForwardResource() resource.Resource {
@@ -45,7 +46,7 @@ type mailForwardModel struct {
 	ID        types.String `tfsdk:"id"`
 	LocalPart types.String `tfsdk:"local_part"`
 	Domain    types.String `tfsdk:"domain"`
-	Targets   types.List   `tfsdk:"targets"`
+	Targets   types.Set    `tfsdk:"targets"`
 }
 
 func (r *mailForwardResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -55,6 +56,7 @@ func (r *mailForwardResource) Metadata(_ context.Context, req resource.MetadataR
 func (r *mailForwardResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a mail forward (redirect) at all-inkl.com (KAS). The source address must not collide with an existing mailbox.",
+		Version:             1,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -83,13 +85,13 @@ func (r *mailForwardResource) Schema(_ context.Context, _ resource.SchemaRequest
 					stringplanmodifier.RequiresReplace(),
 				},
 			},
-			"targets": schema.ListAttribute{
+			"targets": schema.SetAttribute{
 				Required:            true,
 				ElementType:         types.StringType,
 				MarkdownDescription: "Destination addresses (1-10).",
-				Validators: []validator.List{
-					listvalidator.SizeBetween(1, 10),
-					listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(3)),
+				Validators: []validator.Set{
+					setvalidator.SizeBetween(1, 10),
+					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(3)),
 				},
 			},
 		},
@@ -116,7 +118,7 @@ func (r *mailForwardResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	targets := listToStrings(ctx, plan.Targets, &resp.Diagnostics)
+	targets := setToStrings(ctx, plan.Targets, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -157,7 +159,7 @@ func (r *mailForwardResource) Read(ctx context.Context, req resource.ReadRequest
 
 	state.LocalPart = types.StringValue(fw.LocalPart)
 	state.Domain = types.StringValue(fw.Domain)
-	state.Targets = stringsToList(ctx, fw.Targets, &resp.Diagnostics)
+	state.Targets = stringsToSet(ctx, fw.Targets, &resp.Diagnostics)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -169,7 +171,7 @@ func (r *mailForwardResource) Update(ctx context.Context, req resource.UpdateReq
 		return
 	}
 
-	targets := listToStrings(ctx, plan.Targets, &resp.Diagnostics)
+	targets := setToStrings(ctx, plan.Targets, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -202,6 +204,12 @@ func (r *mailForwardResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 	tflog.Debug(ctx, "deleted mail forward", map[string]any{"id": state.ID.ValueString()})
+}
+
+// UpgradeState moves version 0 state (provider 0.x, `targets` a list) to
+// version 1, where it is a set. The JSON encoding is the same.
+func (r *mailForwardResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {StateUpgrader: passThroughUpgrader}}
 }
 
 // ImportState supports `terraform import allinkl_mail_forward.sales sales@example.com`.

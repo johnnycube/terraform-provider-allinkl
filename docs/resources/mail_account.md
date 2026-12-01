@@ -23,11 +23,13 @@ password stays as it is. Provider 0.5.0 upgrades older state by dropping the
 stored password; a configuration that still sets `password` shows one
 in-place update that sets the same value again.
 
-~> **`filters` is write-only.** KAS accepts filters under the names
+~> **`filters` is not read back.** KAS accepts filters under the names
 `allinkl_mail_filters` lists, but reports the active ones under different
 names, which `spam_filters` shows. A filter changed in the KAS panel is
 therefore not detected as drift; the next change to `filters` sets the
-whole list again.
+whole set again. Provider 1.0.0 turned the former strings `name:action` into
+objects; the state upgrade converts them, the configuration needs the same
+rewrite (see the changelog).
 
 ## Example Usage
 
@@ -50,9 +52,12 @@ resource "allinkl_mail_account" "info" {
   # is a separate allinkl_mail_forward.
   sender_aliases = ["contact@example.com"]
 
-  # Standard filters: names from data.allinkl_mail_filters, content
-  # filters with an action.
-  filters = ["rspamd", "spamc_move:move=Junk"]
+  # Standard filters: names from data.allinkl_mail_filters; content
+  # filters take an action, move and forward a target.
+  filters = [
+    { name = "rspamd" },
+    { name = "spamc_move", action = "move", target = "Junk" },
+  ]
 }
 
 # An existing mailbox adopted without its password: KAS keeps the password it
@@ -114,14 +119,14 @@ resource "allinkl_mail_account" "support" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `allowed_clients` (List of String) Clients allowed to access the mailbox: IP addresses, CIDR networks or `webmail`. Unset means unrestricted.
-- `copy_addresses` (List of String) Addresses that receive a copy of every incoming mail.
-- `filters` (List of String) Standard filters, each `name` or `name:action` (`delete`, `mark`, `move=<folder>`, `forward=<address>`; actions apply to content filters). `allinkl_mail_filters` lists the names. Write-only: KAS reports active filters under other names, see `spam_filters`, so a change at KAS is not detected.
+- `allowed_clients` (Set of String) Clients allowed to access the mailbox: IP addresses, CIDR networks or `webmail`. Unset means unrestricted.
+- `copy_addresses` (Set of String) Addresses that receive a copy of every incoming mail.
+- `filters` (Attributes Set) Standard filters of the mailbox; `allinkl_mail_filters` lists the names. Not read back from KAS: KAS reports active filters under other names, see `spam_filters`, so a change at KAS is not detected. (see [below for nested schema](#nestedatt--filters))
 - `password` (String, Sensitive) Mailbox password, stored in the plan and state. Works with any Terraform or OpenTofu version; prefer `password_wo` where available. KAS never returns passwords, so drift is not detectable; changing the value updates it. Conflicts with `password_wo`.
 - `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Mailbox password, write-only: it is sent to KAS and never stored in the plan or state, so it can come from an ephemeral resource. Used on create and whenever `password_wo_version` changes; a changed value alone is not detected. Requires Terraform 1.11 or OpenTofu 1.11.
 - `password_wo_version` (Number) Any number; changing it sends `password_wo` to KAS again. Bump it to rotate the password.
 - `responder` (Attributes) Autoresponder. Present turns it on; absent turns it off. (see [below for nested schema](#nestedatt--responder))
-- `sender_aliases` (List of String) Addresses the mailbox may use in the FROM header when sending. Aliases only affect sending; to receive mail under an alias, create an `allinkl_mail_forward` pointing at this mailbox instead.
+- `sender_aliases` (Set of String) Addresses the mailbox may use in the FROM header when sending. Aliases only affect sending; to receive mail under an alias, create an `allinkl_mail_forward` pointing at this mailbox instead.
 - `state` (String) `active` (default), `receive_disabled` (rejects new mail, stored mail stays retrievable) or `forbidden` (rejects mail and blocks retrieval).
 - `webmail_autologin` (Boolean) Whether the KAS panel may open webmail without the mailbox password.
 
@@ -130,6 +135,19 @@ resource "allinkl_mail_account" "support" {
 - `address` (String) Full primary address (`local_part@domain`).
 - `id` (String) KAS-assigned mail login, e.g. `m1234567`.
 - `spam_filters` (List of String) Filters active on the mailbox, as KAS names them.
+
+<a id="nestedatt--filters"></a>
+### Nested Schema for `filters`
+
+Required:
+
+- `name` (String) Filter name as `allinkl_mail_filters` lists it.
+
+Optional:
+
+- `action` (String) What a content filter does with a match: `delete`, `mark`, `move` (into the folder `target`) or `forward` (to the address `target`). Other filters take none.
+- `target` (String) Folder for `move`, address for `forward`.
+
 
 <a id="nestedatt--responder"></a>
 ### Nested Schema for `responder`

@@ -1,5 +1,66 @@
 # Changelog
 
+## Unreleased
+
+Built on [kasapi](https://github.com/johnnycube/kasapi) v1.0.0, whose API is
+stable from here on. The KAS requests are unchanged: updates still send every
+field the resource manages. The schema changes below are the last ones before
+the 1.0.0 compatibility promise.
+
+Breaking — rewrite the configuration once:
+
+- `allinkl_mail_account.filters` is a set of objects instead of strings. A
+  filter has a `name` and, for content filters, an `action` (`delete`,
+  `mark`, `move`, `forward`) with a `target` for `move` and `forward`.
+  `"rspamd"` becomes `{ name = "rspamd" }`, `"spamc_move:move=Junk"` becomes
+  `{ name = "spamc_move", action = "move", target = "Junk" }`. The schema is at
+  version 2; the state upgrade converts the stored strings, so the rewritten
+  configuration plans no change.
+- `allinkl_mail_forward.targets`, `allinkl_mail_account.copy_addresses`,
+  `sender_aliases` and `allowed_clients`, `allinkl_database.allowed_hosts` and
+  the `allowed_hosts` of the `allinkl_databases` data source are sets instead
+  of lists — order carries no meaning at KAS, so a different order no longer
+  shows as a diff. List literals in the configuration work unchanged; index
+  expressions such as `targets[0]` do not, use `tolist(...)` or a `for`
+  expression. `allinkl_mail_forward` and `allinkl_database` are at schema
+  version 1; their state upgrade keeps the values as they are.
+
+Changed:
+
+- `allinkl_domain_settings.redirect_status` and `active` have no default any
+  more. Left out of the configuration, they keep the value the domain has —
+  adopting or importing a domain that redirects no longer plans a reset to
+  `0`, and an inactive domain stays inactive. A configuration that relied on
+  the defaults to undo a change made in the KAS panel now states the value
+  explicitly. `allinkl_subdomain` keeps its defaults: the resource creates the
+  subdomain.
+- `allinkl_ddns_user.target_ip` is the address the host starts with, used on
+  create only. A changed value updates the state and no longer replaces the
+  login; an import takes the live address. Creating a login still needs it.
+- Importing `allinkl_subdomain` splits the host name at the longest domain of
+  the account that ends it. `a.b.example.com` imports as name `a.b` in
+  `example.com`; before, it split at the first dot.
+
+Added:
+
+- Write-only credentials, as `allinkl_mail_account` has them:
+  `password_wo` and `password_wo_version` on `allinkl_ftp_user`,
+  `allinkl_database` and `allinkl_ddns_user`, `http_password_wo` and
+  `http_password_wo_version` on `allinkl_cronjob`, `private_key_wo` and
+  `private_key_wo_version` on `allinkl_tls_certificate`. They need Terraform
+  or OpenTofu 1.11.
+- `password` on `allinkl_ftp_user`, `allinkl_database` and
+  `allinkl_ddns_user`, and `allinkl_tls_certificate.private_key`, are
+  optional. Creating needs one of the two forms; an import needs neither, and
+  without one KAS keeps the credential it has, also when a managed resource
+  drops its `password` or `private_key` argument.
+
+Fixed:
+
+- `[]` for `copy_addresses`, `sender_aliases`, `allowed_clients` or
+  `allowed_hosts` stays an empty set in the state. Before, apply failed with
+  "Provider produced inconsistent result".
+
 ## v0.5.1 (2026-11-30)
 
 Built on [kasapi](https://github.com/johnnycube/kasapi) v0.7.0.

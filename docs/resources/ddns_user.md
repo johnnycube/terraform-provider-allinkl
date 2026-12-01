@@ -15,12 +15,13 @@ Manages a dynamic DNS login of the all-inkl.com (KAS) account: one host name tha
 ```terraform
 # home.example.com follows the address a router reports with this login.
 resource "allinkl_ddns_user" "home" {
-  zone       = "example.com"
-  label      = "home"
-  comment    = "at home"
-  password   = var.ddns_password
-  target_ip  = "203.0.113.4"
-  dual_stack = true
+  zone                = "example.com"
+  label               = "home"
+  comment             = "at home"
+  password_wo         = var.ddns_password
+  password_wo_version = 1
+  target_ip           = "203.0.113.4" # initial address, used on create
+  dual_stack          = true
 }
 ```
 
@@ -31,13 +32,17 @@ resource "allinkl_ddns_user" "home" {
 
 - `comment` (String) Free text describing the login. KAS requires one.
 - `label` (String) Host label inside the zone, e.g. `home`. Changing it forces a new login.
-- `password` (String, Sensitive) Password the DDNS client authenticates with. Write-only: drift is not detectable; changing the value updates it. As with all Terraform secrets, the value is stored in the state file.
-- `target_ip` (String) Initial IPv4 address of the host. The DDNS client moves it afterwards, so the attribute is not refreshed from KAS; `current_ip` holds the live value. Changing it forces a new login.
 - `zone` (String) Zone of the host, e.g. `example.com`. Changing it forces a new login.
 
 ### Optional
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `dual_stack` (Boolean) Let the host carry an A and an AAAA record.
+- `password` (String, Sensitive) Password the DDNS client authenticates with. Stored in the plan and state; works with any Terraform or OpenTofu version, prefer `password_wo` where available. Not read back from KAS, so drift is not detectable; changing the value sends it. Conflicts with `password_wo`.
+- `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) Password the DDNS client authenticates with. Write-only: sent to KAS and never stored in the plan or state, so it can come from an ephemeral resource. Sent on create and whenever `password_wo_version` changes; a changed value alone is not detected. Requires Terraform 1.11 or OpenTofu 1.11. Creating the resource needs `password_wo` or `password`; an import needs neither, and without one KAS keeps the value it has.
+- `password_wo_version` (Number) Any number; changing it sends `password_wo` to KAS again. Bump it to rotate the value.
+- `target_ip` (String) Initial IPv4 address of the host, used on create; creating a login needs it. The DDNS client moves the address afterwards, so the attribute is not refreshed from KAS and a change only updates the state; `current_ip` holds the live value. An import takes the live address.
 
 ### Read-Only
 

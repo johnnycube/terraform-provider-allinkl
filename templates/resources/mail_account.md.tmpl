@@ -23,11 +23,13 @@ password stays as it is. Provider 0.5.0 upgrades older state by dropping the
 stored password; a configuration that still sets `password` shows one
 in-place update that sets the same value again.
 
-~> **`filters` is write-only.** KAS accepts filters under the names
+~> **`filters` is not read back.** KAS accepts filters under the names
 `allinkl_mail_filters` lists, but reports the active ones under different
 names, which `spam_filters` shows. A filter changed in the KAS panel is
 therefore not detected as drift; the next change to `filters` sets the
-whole list again.
+whole set again. Provider 1.0.0 turned the former strings `name:action` into
+objects; the state upgrade converts them, the configuration needs the same
+rewrite (see the changelog).
 
 {{ if .HasExample -}}
 ## Example Usage

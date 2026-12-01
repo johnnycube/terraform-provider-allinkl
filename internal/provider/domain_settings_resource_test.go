@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 
 	"github.com/johnnycube/terraform-provider-allinkl/internal/fakekas"
@@ -69,6 +70,7 @@ resource "allinkl_domain_settings" "main" {
 				ImportStateId:     "example.com",
 				ImportStateVerify: true,
 			},
+			importBlockStep("allinkl_domain_settings.main", "", "example.com"),
 		},
 		// Destroy forgets the domain; the fake still has it.
 		CheckDestroy: func(_ *terraform.State) error {
@@ -76,6 +78,56 @@ resource "allinkl_domain_settings" "main" {
 				return err
 			}
 			return nil
+		},
+	})
+}
+
+// Adopting or importing a domain without stating its redirect and
+// activation keeps both as they are.
+func TestAccDomainSettings_keepsCurrentSettings(t *testing.T) {
+	backend := startFakeKAS(t)
+	backend.SeedDomain("example.com", "/")
+	if _, fault := backend.Handle("update_domain", map[string]any{
+		"domain_name": "example.com", "domain_path": "https://www.example.net", "redirect_status": "301", "is_active": "N",
+	}); fault != "" {
+		t.Fatal(fault)
+	}
+	unset := func(name string) string {
+		return testAccProviderConfig + fmt.Sprintf(`
+resource "allinkl_domain_settings" "main" {
+  domain = %q
+}`, name)
+	}
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: unset("example.com"),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("allinkl_domain_settings.main", "redirect_status", "301"),
+					resource.TestCheckResourceAttr("allinkl_domain_settings.main", "path", "https://www.example.net"),
+					resource.TestCheckResourceAttr("allinkl_domain_settings.main", "active", "false"),
+				),
+			},
+			{
+				Config:           unset("example.com"),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+			},
+			importBlockStep("allinkl_domain_settings.main", unset("example.com"), "example.com"),
+			// Stated settings still apply.
+			{
+				Config: testAccProviderConfig + `
+resource "allinkl_domain_settings" "main" {
+  domain          = "example.com"
+  path            = "/web/"
+  redirect_status = 0
+  active          = true
+}`,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("allinkl_domain_settings.main", "redirect_status", "0"),
+					resource.TestCheckResourceAttr("allinkl_domain_settings.main", "active", "true"),
+				),
+			},
 		},
 	})
 }

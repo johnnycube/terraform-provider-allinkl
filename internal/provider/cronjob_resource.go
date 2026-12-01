@@ -34,6 +34,8 @@ var (
 	_ resource.ResourceWithImportState = (*cronjobResource)(nil)
 )
 
+var cronjobPassword = secret{name: "http_password", what: "HTTP password"}
+
 func NewCronjobResource() resource.Resource {
 	return &cronjobResource{}
 }
@@ -54,6 +56,8 @@ type cronjobModel struct {
 	DayOfWeek     types.String `tfsdk:"day_of_week"`
 	HTTPUser      types.String `tfsdk:"http_user"`
 	HTTPPassword  types.String `tfsdk:"http_password"`
+	HTTPPassWO    types.String `tfsdk:"http_password_wo"`
+	HTTPPassWOVer types.Int64  `tfsdk:"http_password_wo_version"`
 	MailAddress   types.String `tfsdk:"mail_address"`
 	MailCondition types.String `tfsdk:"mail_condition"`
 	MailSubject   types.String `tfsdk:"mail_subject"`
@@ -71,8 +75,8 @@ func (m cronjobModel) job() kasapi.Cronjob {
 	}
 }
 
-// fill copies the job KAS reports into the model. The HTTP password is
-// write-only and stays as it is.
+// fill copies the job KAS reports into the model. KAS does not report the
+// HTTP password, so it stays as it is.
 func (m *cronjobModel) fill(j *kasapi.Cronjob) {
 	m.ID = types.StringValue(j.ID)
 	m.Comment = types.StringValue(j.Comment)
@@ -109,70 +113,69 @@ func (r *cronjobResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 			Validators: []validator.String{stringvalidator.RegexMatches(regexp.MustCompile(`^(\*|\*/\d+|\d+(-\d+)?(,\d+(-\d+)?)*)$`), "must be cron syntax: a number, `*`, or a step like `*/15`")},
 		}
 	}
+	attrs := cronjobPassword.attributes("HTTP basic auth password of `http_user`.")
+	for k, v := range map[string]schema.Attribute{
+		"id": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "KAS-assigned id.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"comment": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Free text describing the job. KAS requires one.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+		},
+		"url": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Address to request without the protocol, e.g. `example.com/cron.php`.",
+			Validators: []validator.String{stringvalidator.LengthAtLeast(1),
+				stringvalidator.RegexMatches(regexp.MustCompile(`^[^:/][^:]*$`), "must not carry a protocol; set `protocol` instead")},
+		},
+		"protocol": schema.StringAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             stringdefault.StaticString("https"),
+			MarkdownDescription: "`https` (default) or `http`.",
+			Validators:          []validator.String{stringvalidator.OneOf("http", "https")},
+		},
+		"minute":       field("Minute: `0-59`, `*` or a step like `*/15`."),
+		"hour":         field("Hour: `0-23`, `*` or a step."),
+		"day_of_month": field("Day of month: `1-31` or `*`."),
+		"month":        field("Month: `1-12` or `*`."),
+		"day_of_week":  field("Day of week: `0-7` or `*`; Sunday is `0` or `7`."),
+		"http_user": schema.StringAttribute{
+			Optional:            true,
+			MarkdownDescription: "HTTP basic auth user. Set `http_password_wo` or `http_password` with it.",
+		},
+		"mail_address": schema.StringAttribute{
+			Optional:            true,
+			MarkdownDescription: "Address that receives the output of each run.",
+		},
+		"mail_condition": schema.StringAttribute{
+			Optional:            true,
+			Computed:            true,
+			MarkdownDescription: "No mail is sent when the output contains this word.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"mail_subject": schema.StringAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             stringdefault.StaticString("default"),
+			MarkdownDescription: "`default`, or `comment` to use the comment as subject.",
+			Validators:          []validator.String{stringvalidator.OneOf("default", "comment")},
+		},
+		"active": schema.BoolAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             booldefault.StaticBool(true),
+			MarkdownDescription: "Whether the job runs.",
+		},
+	} {
+		attrs[k] = v
+	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a cronjob of the all-inkl.com (KAS) account. A KAS cronjob requests a URL on a schedule; it does not run a command.",
-		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "KAS-assigned id.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"comment": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Free text describing the job. KAS requires one.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
-			},
-			"url": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Address to request without the protocol, e.g. `example.com/cron.php`.",
-				Validators: []validator.String{stringvalidator.LengthAtLeast(1),
-					stringvalidator.RegexMatches(regexp.MustCompile(`^[^:/][^:]*$`), "must not carry a protocol; set `protocol` instead")},
-			},
-			"protocol": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             stringdefault.StaticString("https"),
-				MarkdownDescription: "`https` (default) or `http`.",
-				Validators:          []validator.String{stringvalidator.OneOf("http", "https")},
-			},
-			"minute":       field("Minute: `0-59`, `*` or a step like `*/15`."),
-			"hour":         field("Hour: `0-23`, `*` or a step."),
-			"day_of_month": field("Day of month: `1-31` or `*`."),
-			"month":        field("Month: `1-12` or `*`."),
-			"day_of_week":  field("Day of week: `0-7` or `*`; Sunday is `0` or `7`."),
-			"http_user": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "HTTP basic auth user. Set `http_password` with it.",
-			},
-			"http_password": schema.StringAttribute{
-				Optional:            true,
-				Sensitive:           true,
-				MarkdownDescription: "HTTP basic auth password. Write-only: drift is not detectable. As with all Terraform secrets, the value is stored in the state file.",
-			},
-			"mail_address": schema.StringAttribute{
-				Optional:            true,
-				MarkdownDescription: "Address that receives the output of each run.",
-			},
-			"mail_condition": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				MarkdownDescription: "No mail is sent when the output contains this word.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"mail_subject": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             stringdefault.StaticString("default"),
-				MarkdownDescription: "`default`, or `comment` to use the comment as subject.",
-				Validators:          []validator.String{stringvalidator.OneOf("default", "comment")},
-			},
-			"active": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(true),
-				MarkdownDescription: "Whether the job runs.",
-			},
-		},
+		Attributes:          attrs,
 	}
 }
 
@@ -195,7 +198,11 @@ func (r *cronjobResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	id, err := r.client.Cronjobs.Create(ctx, plan.job(), plan.HTTPPassword.ValueString())
+	password := cronjobPassword.value(ctx, plan.HTTPPassword, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	id, err := r.client.Cronjobs.Create(ctx, plan.job(), password)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create cronjob", err.Error())
 		return
@@ -241,11 +248,46 @@ func (r *cronjobResource) Update(ctx context.Context, req resource.UpdateRequest
 		return
 	}
 	plan.ID = state.ID
-	if err := r.client.Cronjobs.Update(ctx, plan.job(), plan.HTTPPassword.ValueString()); err != nil {
+	// update_cronjob replaces the job; the configured password goes along,
+	// and an empty one keeps the stored password.
+	password := cronjobPassword.value(ctx, plan.HTTPPassword, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	j := plan.job()
+	change, password := cronjobUpdate(j, password)
+	if err := r.client.Cronjobs.Update(ctx, j.ID, change, password); err != nil {
 		resp.Diagnostics.AddError("Failed to update cronjob", err.Error())
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+}
+
+// cronjobUpdate turns the planned job into a change that sends what kasapi
+// v0.7 sent for a full update: every schedule field, the HTTP user and
+// password only as a pair (the user alone would clear the stored password),
+// and the mail settings only when set. It returns the password to pass along.
+func cronjobUpdate(j kasapi.Cronjob, password string) (kasapi.CronjobUpdate, string) {
+	u := kasapi.CronjobUpdate{
+		Comment: &j.Comment, Protocol: &j.Protocol, URL: &j.URL,
+		Minute: &j.Minute, Hour: &j.Hour, DayOfMonth: &j.DayOfMonth, Month: &j.Month, DayOfWeek: &j.DayOfWeek,
+		Active: &j.Active,
+	}
+	if j.HTTPUser != "" && password != "" {
+		u.HTTPUser = &j.HTTPUser
+	} else {
+		password = ""
+	}
+	if j.MailAddress != "" {
+		u.MailAddress = &j.MailAddress
+	}
+	if j.MailCondition != "" {
+		u.MailCondition = &j.MailCondition
+	}
+	if j.MailSubject != "" {
+		u.MailSubject = &j.MailSubject
+	}
+	return u, password
 }
 
 func (r *cronjobResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
