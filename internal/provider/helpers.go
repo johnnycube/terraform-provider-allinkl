@@ -10,22 +10,12 @@ package provider
 import (
 	"context"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 )
-
-// listToStrings converts a types.List of strings into a Go slice; null and
-// unknown lists yield nil.
-func listToStrings(ctx context.Context, l types.List, diags *diag.Diagnostics) []string {
-	if l.IsNull() || l.IsUnknown() {
-		return nil
-	}
-	var out []string
-	diags.Append(l.ElementsAs(ctx, &out, false)...)
-	return out
-}
 
 // stringsToList converts a Go slice into a types.List of strings; an empty or
 // nil slice yields a null list so it round-trips with optional attributes.
@@ -36,6 +26,42 @@ func stringsToList(ctx context.Context, in []string, diags *diag.Diagnostics) ty
 	l, d := types.ListValueFrom(ctx, types.StringType, in)
 	diags.Append(d...)
 	return l
+}
+
+// setToStrings converts a types.Set of strings into a Go slice; null and
+// unknown sets yield nil.
+func setToStrings(ctx context.Context, s types.Set, diags *diag.Diagnostics) []string {
+	if s.IsNull() || s.IsUnknown() {
+		return nil
+	}
+	var out []string
+	diags.Append(s.ElementsAs(ctx, &out, false)...)
+	return out
+}
+
+// stringsToSet converts a Go slice into a types.Set of strings; an empty or
+// nil slice yields a null set.
+func stringsToSet(ctx context.Context, in []string, diags *diag.Diagnostics) types.Set {
+	if len(in) == 0 {
+		return types.SetNull(types.StringType)
+	}
+	s, d := types.SetValueFrom(ctx, types.StringType, in)
+	diags.Append(d...)
+	return s
+}
+
+// refreshSet returns the set KAS reports for an optional attribute whose
+// previous value is prev. An unset attribute stays null while KAS reports
+// nothing; a configured empty set stays empty, so `[]` and an absent
+// argument both round-trip without a diff.
+func refreshSet(ctx context.Context, prev types.Set, in []string, diags *diag.Diagnostics) types.Set {
+	if len(in) == 0 {
+		if prev.IsNull() {
+			return prev
+		}
+		return types.SetValueMust(types.StringType, []attr.Value{})
+	}
+	return stringsToSet(ctx, in, diags)
 }
 
 // saveCreated records an object in the state right after KAS created it, before

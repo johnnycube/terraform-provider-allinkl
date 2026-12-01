@@ -14,14 +14,17 @@ Installs a TLS certificate on a domain or subdomain hosted at all-inkl.com (KAS)
 
 ```terraform
 # A certificate obtained elsewhere, for example by an ACME client that solved
-# the DNS-01 challenge through allinkl_dns_record.
+# the DNS-01 challenge through allinkl_dns_record. The key is write-only; a
+# new certificate takes the configured key along, and a changed key alone
+# needs a version bump.
 resource "allinkl_tls_certificate" "www" {
-  host         = "www.example.com"
-  certificate  = file("${path.module}/certs/www.example.com.crt")
-  private_key  = file("${path.module}/certs/www.example.com.key")
-  bundle       = file("${path.module}/certs/chain.pem")
-  force_https  = true
-  hsts_max_age = 31536000
+  host                   = "www.example.com"
+  certificate            = file("${path.module}/certs/www.example.com.crt")
+  private_key_wo         = file("${path.module}/certs/www.example.com.key")
+  private_key_wo_version = 1
+  bundle                 = file("${path.module}/certs/chain.pem")
+  force_https            = true
+  hsts_max_age           = 31536000
 }
 ```
 
@@ -32,15 +35,19 @@ resource "allinkl_tls_certificate" "www" {
 
 - `certificate` (String) PEM-encoded certificate. It must name the host.
 - `host` (String) Domain or subdomain the certificate is installed on. Changing it forces a new resource.
-- `private_key` (String, Sensitive) PEM-encoded private key of the certificate. Write-only: KAS never returns it, so drift is not detectable; changing the value re-installs the pair. As with all Terraform secrets, the value is stored in the state file.
 
 ### Optional
+
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
 - `active` (Boolean) Whether the certificate is served.
 - `bundle` (String) PEM-encoded intermediate certificates.
 - `csr` (String) PEM-encoded signing request. KAS stores it; it does not affect the served certificate.
 - `force_https` (Boolean) Redirect HTTP requests to HTTPS with a 301.
 - `hsts_max_age` (Number) Strict-Transport-Security max-age in seconds; `-1` turns HSTS off.
+- `private_key` (String, Sensitive) PEM-encoded private key of the certificate. Stored in the plan and state; works with any Terraform or OpenTofu version, prefer `private_key_wo` where available. Not read back from KAS, so drift is not detectable; changing the value sends it. Conflicts with `private_key_wo`.
+- `private_key_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) PEM-encoded private key of the certificate. Write-only: sent to KAS and never stored in the plan or state, so it can come from an ephemeral resource. Sent on create and whenever `private_key_wo_version` changes; a changed value alone is not detected. Requires Terraform 1.11 or OpenTofu 1.11. Creating the resource needs `private_key_wo` or `private_key`; an import needs neither, and without one KAS keeps the value it has.
+- `private_key_wo_version` (Number) Any number; changing it sends `private_key_wo` to KAS again. Bump it to rotate the value.
 
 ### Read-Only
 
@@ -55,6 +62,7 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# KAS returns the certificate but never the key; the next apply re-installs the pair.
+# KAS returns the certificate but never the key; without a key in the
+# configuration the installed pair stays as it is.
 terraform import allinkl_tls_certificate.www www.example.com
 ```

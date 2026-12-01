@@ -9,6 +9,7 @@ package provider
 
 import (
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -50,6 +51,13 @@ resource "allinkl_mail_forward" "sales" {
 				ImportStateId:     "sales@example.com",
 				ImportStateVerify: true,
 			},
+			// Order does not matter in a set.
+			importBlockStep("allinkl_mail_forward.sales", testAccProviderConfig+`
+resource "allinkl_mail_forward" "sales" {
+  local_part = "sales"
+  domain     = "example.com"
+  targets    = ["bob@example.org", "alice@example.org"]
+}`, "sales@example.com"),
 		},
 		CheckDestroy: func(_ *terraform.State) error {
 			if n := backend.Count("forwards"); n != 0 {
@@ -62,6 +70,7 @@ resource "allinkl_mail_forward" "sales" {
 
 func TestAccSubdomain_lifecycle(t *testing.T) {
 	backend := startFakeKAS(t)
+	backend.SeedDomain("example.com", "/")
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
@@ -119,6 +128,7 @@ resource "allinkl_subdomain" "blog" {
 				ImportStateId:     "blog.example.com",
 				ImportStateVerify: true,
 			},
+			importBlockStep("allinkl_subdomain.blog", "", "blog.example.com"),
 		},
 		CheckDestroy: func(_ *terraform.State) error {
 			if n := backend.Count("subdomains"); n != 0 {
@@ -147,6 +157,36 @@ resource "allinkl_subdomain" "parked" {
 					resource.TestCheckResourceAttr("allinkl_subdomain.parked", "active", "false"),
 					resource.TestCheckResourceAttr("allinkl_subdomain.parked", "path", "/"),
 				),
+			},
+		},
+	})
+}
+
+// A subdomain name may hold dots; the import splits at the longest domain
+// of the account that ends the host name.
+func TestAccSubdomain_importNested(t *testing.T) {
+	backend := startFakeKAS(t)
+	backend.SeedDomain("example.com", "/")
+	backend.SeedDomain("example.org", "/org/")
+	config := testAccProviderConfig + `
+resource "allinkl_subdomain" "nested" {
+  name   = "a.b"
+  domain = "example.com"
+  path   = "/a/"
+}`
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check:  resource.TestCheckResourceAttr("allinkl_subdomain.nested", "id", "a.b.example.com"),
+			},
+			importBlockStep("allinkl_subdomain.nested", config, "a.b.example.com"),
+			{
+				ResourceName:  "allinkl_subdomain.nested",
+				ImportState:   true,
+				ImportStateId: "a.b.example.net",
+				ExpectError:   regexp.MustCompile(`does not end in a domain of this KAS account`),
 			},
 		},
 	})

@@ -67,5 +67,7 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
+# The full host name; the longest domain of the account that ends it becomes
+# `domain`, so a.b.example.com imports as name "a.b" in example.com.
 terraform import allinkl_subdomain.blog blog.example.com
 ```

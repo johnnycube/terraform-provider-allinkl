@@ -31,7 +31,10 @@ var (
 	_ resource.Resource                = (*ftpUserResource)(nil)
 	_ resource.ResourceWithConfigure   = (*ftpUserResource)(nil)
 	_ resource.ResourceWithImportState = (*ftpUserResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*ftpUserResource)(nil)
 )
+
+var ftpPassword = secret{name: "password", what: "FTP password", required: true}
 
 func NewFTPUserResource() resource.Resource {
 	return &ftpUserResource{}
@@ -46,6 +49,8 @@ type ftpUserModel struct {
 	Path      types.String `tfsdk:"path"`
 	Comment   types.String `tfsdk:"comment"`
 	Password  types.String `tfsdk:"password"`
+	PassWO    types.String `tfsdk:"password_wo"`
+	PassWOVer types.Int64  `tfsdk:"password_wo_version"`
 	Read      types.Bool   `tfsdk:"read"`
 	Write     types.Bool   `tfsdk:"write"`
 	List      types.Bool   `tfsdk:"list"`
@@ -77,38 +82,40 @@ func (r *ftpUserResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	permission := func(desc string) schema.BoolAttribute {
 		return schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(true), MarkdownDescription: desc}
 	}
+	attrs := ftpPassword.attributes("FTP password.", stringvalidator.LengthAtLeast(8))
+	for k, v := range map[string]schema.Attribute{
+		"id": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "KAS-assigned login, e.g. `f0123456`.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"path": schema.StringAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             stringdefault.StaticString("/"),
+			MarkdownDescription: "Directory the login is confined to, relative to the account root.",
+		},
+		"comment": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Free text describing the login. KAS requires one.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+		},
+		"read":       permission("May download files."),
+		"write":      permission("May upload, change and delete files."),
+		"list":       permission("May list directories."),
+		"virus_scan": permission("Scan uploads with ClamAV."),
+	} {
+		attrs[k] = v
+	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages an additional FTP login of the all-inkl.com (KAS) account. The account's own login is not manageable.",
-		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "KAS-assigned login, e.g. `f0123456`.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"path": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             stringdefault.StaticString("/"),
-				MarkdownDescription: "Directory the login is confined to, relative to the account root.",
-			},
-			"comment": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Free text describing the login. KAS requires one.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
-			},
-			"password": schema.StringAttribute{
-				Required:  true,
-				Sensitive: true,
-				MarkdownDescription: "FTP password. Write-only: drift is not detectable; changing the value updates it. " +
-					"As with all Terraform secrets, the value is stored in the state file.",
-				Validators: []validator.String{stringvalidator.LengthAtLeast(8)},
-			},
-			"read":       permission("May download files."),
-			"write":      permission("May upload, change and delete files."),
-			"list":       permission("May list directories."),
-			"virus_scan": permission("Scan uploads with ClamAV."),
-		},
+		Attributes:          attrs,
 	}
+}
+
+// ModifyPlan requires a password on create.
+func (r *ftpUserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	ftpPassword.requireOnCreate(ctx, req, resp)
 }
 
 func (r *ftpUserResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -130,7 +137,11 @@ func (r *ftpUserResource) Create(ctx context.Context, req resource.CreateRequest
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	login, err := r.client.FTP.Create(ctx, plan.user(), plan.Password.ValueString())
+	password := ftpPassword.value(ctx, plan.Password, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	login, err := r.client.FTP.Create(ctx, plan.user(), password)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create FTP user", err.Error())
 		return
@@ -177,13 +188,23 @@ func (r *ftpUserResource) Update(ctx context.Context, req resource.UpdateRequest
 	}
 	plan.ID = state.ID
 	if plan.user() != state.user() {
-		if err := r.client.FTP.Update(ctx, plan.user()); err != nil {
+		// All fields go along, as before kasapi v1: the plan is the full state.
+		u := plan.user()
+		change := kasapi.FTPUserUpdate{
+			Path: &u.Path, Comment: &u.Comment,
+			Read: &u.Read, Write: &u.Write, List: &u.List, VirusScan: &u.VirusScan,
+		}
+		if err := r.client.FTP.Update(ctx, u.Login, change); err != nil {
 			resp.Diagnostics.AddError("Failed to update FTP user", err.Error())
 			return
 		}
 	}
-	if !plan.Password.Equal(state.Password) {
-		if err := r.client.FTP.UpdatePassword(ctx, state.ID.ValueString(), plan.Password.ValueString()); err != nil {
+	password, send := ftpPassword.changed(ctx, plan.Password, state.Password, plan.PassWOVer, state.PassWOVer, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if send {
+		if err := r.client.FTP.UpdatePassword(ctx, state.ID.ValueString(), password); err != nil {
 			resp.Diagnostics.AddError("Failed to update FTP password", err.Error())
 			return
 		}
@@ -203,9 +224,9 @@ func (r *ftpUserResource) Delete(ctx context.Context, req resource.DeleteRequest
 	}
 }
 
-// ImportState supports `terraform import allinkl_ftp_user.logs f0123456`. The
-// next apply sets the password to the configured value, because the API
-// cannot read the existing one.
+// ImportState supports `terraform import allinkl_ftp_user.logs f0123456`.
+// Without a password in the configuration the KAS password stays as it is;
+// `password` or `password_wo_version` set it on the next apply.
 func (r *ftpUserResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }

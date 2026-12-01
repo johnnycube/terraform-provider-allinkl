@@ -15,10 +15,11 @@ Manages an additional FTP login of the all-inkl.com (KAS) account. The account's
 ```terraform
 # A login that may read and list the access logs, nothing else.
 resource "allinkl_ftp_user" "logs" {
-  path     = "/logs/"
-  comment  = "log reader"
-  password = var.ftp_password
-  write    = false
+  path                = "/logs/"
+  comment             = "log reader"
+  password_wo         = var.ftp_password
+  password_wo_version = 1 # bump after changing the variable
+  write               = false
 }
 ```
 
@@ -28,11 +29,15 @@ resource "allinkl_ftp_user" "logs" {
 ### Required
 
 - `comment` (String) Free text describing the login. KAS requires one.
-- `password` (String, Sensitive) FTP password. Write-only: drift is not detectable; changing the value updates it. As with all Terraform secrets, the value is stored in the state file.
 
 ### Optional
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `list` (Boolean) May list directories.
+- `password` (String, Sensitive) FTP password. Stored in the plan and state; works with any Terraform or OpenTofu version, prefer `password_wo` where available. Not read back from KAS, so drift is not detectable; changing the value sends it. Conflicts with `password_wo`.
+- `password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) FTP password. Write-only: sent to KAS and never stored in the plan or state, so it can come from an ephemeral resource. Sent on create and whenever `password_wo_version` changes; a changed value alone is not detected. Requires Terraform 1.11 or OpenTofu 1.11. Creating the resource needs `password_wo` or `password`; an import needs neither, and without one KAS keeps the value it has.
+- `password_wo_version` (Number) Any number; changing it sends `password_wo` to KAS again. Bump it to rotate the value.
 - `path` (String) Directory the login is confined to, relative to the account root.
 - `read` (Boolean) May download files.
 - `virus_scan` (Boolean) Scan uploads with ClamAV.

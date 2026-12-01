@@ -61,6 +61,17 @@ resource "allinkl_cronjob" "nightly" {
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{"http_password"},
 			},
+			importBlockStep("allinkl_cronjob.nightly", testAccProviderConfig+`
+resource "allinkl_cronjob" "nightly" {
+  comment      = "nightly import"
+  url          = "example.com/cron.php"
+  minute       = "*/15"
+  hour         = "*"
+  http_user    = "cron"
+  mail_address = "ops@example.com"
+  mail_subject = "comment"
+  active       = false
+}`, ""),
 		},
 		CheckDestroy: checkCount(backend, "cronjobs", 0),
 	})

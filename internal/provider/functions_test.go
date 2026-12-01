@@ -104,18 +104,59 @@ func TestDNSRecordModelFill(t *testing.T) {
 }
 
 func TestFiltersFrom(t *testing.T) {
+	ctx := context.Background()
+	str := func(v string) types.String {
+		if v == "" {
+			return types.StringNull()
+		}
+		return types.StringValue(v)
+	}
+	set := func(entries ...[3]string) types.Set {
+		elems := make([]attr.Value, 0, len(entries))
+		for _, e := range entries {
+			elems = append(elems, types.ObjectValueMust(mailFilterAttrTypes, map[string]attr.Value{
+				"name": str(e[0]), "action": str(e[1]), "target": str(e[2]),
+			}))
+		}
+		return types.SetValueMust(types.ObjectType{AttrTypes: mailFilterAttrTypes}, elems)
+	}
 	tests := []struct {
-		in   []string
+		in   types.Set
 		want []kasapi.MailFilter
 	}{
-		{nil, []kasapi.MailFilter{}},
-		{[]string{"rspamd"}, []kasapi.MailFilter{{Name: "rspamd"}}},
-		{[]string{"spamc_move:Spam", "greyl"}, []kasapi.MailFilter{{Name: "spamc_move", Action: "Spam"}, {Name: "greyl"}}},
-		{[]string{"a:b:c"}, []kasapi.MailFilter{{Name: "a", Action: "b:c"}}},
+		{types.SetNull(types.ObjectType{AttrTypes: mailFilterAttrTypes}), nil},
+		{set([3]string{"rspamd"}), []kasapi.MailFilter{{Name: "rspamd"}}},
+		{set([3]string{"content", "delete"}), []kasapi.MailFilter{{Name: "content", Action: "delete"}}},
+		{set([3]string{"content", "move", "Junk"}), []kasapi.MailFilter{{Name: "content", Action: "move=Junk"}}},
+		{set([3]string{"content", "forward", "spam@example.com"}), []kasapi.MailFilter{{Name: "content", Action: "forward=spam@example.com"}}},
 	}
 	for _, tt := range tests {
-		if got := filtersFrom(tt.in); !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("filtersFrom(%q) = %+v, want %+v", tt.in, got, tt.want)
+		var diags diag.Diagnostics
+		if got := filtersFrom(ctx, tt.in, &diags); !reflect.DeepEqual(got, tt.want) || diags.HasError() {
+			t.Errorf("filtersFrom(%v) = %+v (%v), want %+v", tt.in, got, diags, tt.want)
+		}
+	}
+}
+
+func TestParseMailFilter(t *testing.T) {
+	p := func(s string) *string { return &s }
+	tests := []struct {
+		in   string
+		want mailFilterJSON
+	}{
+		{"rspamd", mailFilterJSON{Name: "rspamd"}},
+		{"content:delete", mailFilterJSON{Name: "content", Action: p("delete")}},
+		{"content:mark", mailFilterJSON{Name: "content", Action: p("mark")}},
+		{"content:move=Junk", mailFilterJSON{Name: "content", Action: p("move"), Target: p("Junk")}},
+		{"content:forward=a@example.com", mailFilterJSON{Name: "content", Action: p("forward"), Target: p("a@example.com")}},
+		// Not accepted before; kept whole so the next plan shows it.
+		{"content:move", mailFilterJSON{Name: "content", Action: p("move")}},
+		{"content:Spam", mailFilterJSON{Name: "content", Action: p("Spam")}},
+		{"content:delete=x", mailFilterJSON{Name: "content", Action: p("delete=x")}},
+	}
+	for _, tt := range tests {
+		if got := parseMailFilter(tt.in); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("parseMailFilter(%q) = %+v, want %+v", tt.in, got, tt.want)
 		}
 	}
 }
@@ -241,18 +282,32 @@ func TestFirstNonEmpty(t *testing.T) {
 	}
 }
 
-func TestListConversions(t *testing.T) {
+func TestSetConversions(t *testing.T) {
 	ctx := context.Background()
 	var diags diag.Diagnostics
 	if l := stringsToList(ctx, nil, &diags); !l.IsNull() {
 		t.Errorf("stringsToList(nil) = %v, want null", l)
 	}
-	l := stringsToList(ctx, []string{"a", "b"}, &diags)
-	if got := listToStrings(ctx, l, &diags); !reflect.DeepEqual(got, []string{"a", "b"}) {
+	if s := stringsToSet(ctx, nil, &diags); !s.IsNull() {
+		t.Errorf("stringsToSet(nil) = %v, want null", s)
+	}
+	s := stringsToSet(ctx, []string{"a", "b"}, &diags)
+	if got := setToStrings(ctx, s, &diags); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Errorf("round trip = %q", got)
 	}
-	if got := listToStrings(ctx, types.ListUnknown(types.StringType), &diags); got != nil {
-		t.Errorf("listToStrings(unknown) = %q, want nil", got)
+	if got := setToStrings(ctx, types.SetUnknown(types.StringType), &diags); got != nil {
+		t.Errorf("setToStrings(unknown) = %q, want nil", got)
+	}
+	empty := types.SetValueMust(types.StringType, []attr.Value{})
+	null := types.SetNull(types.StringType)
+	if got := refreshSet(ctx, null, nil, &diags); !got.IsNull() {
+		t.Errorf("refreshSet(null, nil) = %v, want null", got)
+	}
+	if got := refreshSet(ctx, empty, nil, &diags); got.IsNull() || len(got.Elements()) != 0 {
+		t.Errorf("refreshSet([], nil) = %v, want []", got)
+	}
+	if got := refreshSet(ctx, null, []string{"a"}, &diags); !got.Equal(stringsToSet(ctx, []string{"a"}, &diags)) {
+		t.Errorf("refreshSet(null, [a]) = %v, want [a]", got)
 	}
 	if diags.HasError() {
 		t.Fatal(diags)
@@ -320,5 +375,29 @@ func TestSaveCreated(t *testing.T) {
 	}
 	if got.ID.ValueString() != "101" || got.Data.ValueString() != "203.0.113.10" || !got.Aux.IsNull() {
 		t.Errorf("saved state = %+v; want id and data kept, unknown aux as null", got)
+	}
+}
+
+func TestSplitSubdomain(t *testing.T) {
+	domains := []string{"example.com", "example.co.uk", "shop.example.com", "Example.org"}
+	tests := []struct {
+		fqdn, name, domain string
+		ok                 bool
+	}{
+		{"blog.example.com", "blog", "example.com", true},
+		{"a.b.example.com", "a.b", "example.com", true},
+		{"blog.example.co.uk", "blog", "example.co.uk", true},
+		// The longest matching domain wins.
+		{"eu.shop.example.com", "eu", "shop.example.com", true},
+		{"WWW.EXAMPLE.ORG", "WWW", "EXAMPLE.ORG", true},
+		{"example.com", "", "", false},
+		{"blog.example.net", "", "", false},
+		{"blogexample.com", "", "", false},
+	}
+	for _, tt := range tests {
+		name, domain, ok := splitSubdomain(tt.fqdn, domains)
+		if name != tt.name || domain != tt.domain || ok != tt.ok {
+			t.Errorf("splitSubdomain(%q) = %q, %q, %t; want %q, %q, %t", tt.fqdn, name, domain, ok, tt.name, tt.domain, tt.ok)
+		}
 	}
 }

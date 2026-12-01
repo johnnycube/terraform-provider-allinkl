@@ -19,10 +19,13 @@ resource "allinkl_cronjob" "nightly" {
   minute  = "30"
   hour    = "3"
 
-  http_user     = "cron"
-  http_password = var.cron_password
-  mail_address  = "ops@example.com"
-  mail_subject  = "comment"
+  # Basic auth for the URL. The write-only password stays out of the plan and
+  # state; bump the version to send a changed value.
+  http_user                = "cron"
+  http_password_wo         = var.cron_password
+  http_password_wo_version = 1
+  mail_address             = "ops@example.com"
+  mail_subject             = "comment"
 }
 ```
 
@@ -36,12 +39,16 @@ resource "allinkl_cronjob" "nightly" {
 
 ### Optional
 
+> **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
+
 - `active` (Boolean) Whether the job runs.
 - `day_of_month` (String) Day of month: `1-31` or `*`.
 - `day_of_week` (String) Day of week: `0-7` or `*`; Sunday is `0` or `7`.
 - `hour` (String) Hour: `0-23`, `*` or a step.
-- `http_password` (String, Sensitive) HTTP basic auth password. Write-only: drift is not detectable. As with all Terraform secrets, the value is stored in the state file.
-- `http_user` (String) HTTP basic auth user. Set `http_password` with it.
+- `http_password` (String, Sensitive) HTTP basic auth password of `http_user`. Stored in the plan and state; works with any Terraform or OpenTofu version, prefer `http_password_wo` where available. Not read back from KAS, so drift is not detectable; changing the value sends it. Conflicts with `http_password_wo`.
+- `http_password_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) HTTP basic auth password of `http_user`. Write-only: sent to KAS and never stored in the plan or state, so it can come from an ephemeral resource. Sent on create and whenever `http_password_wo_version` changes; a changed value alone is not detected. Requires Terraform 1.11 or OpenTofu 1.11.
+- `http_password_wo_version` (Number) Any number; changing it sends `http_password_wo` to KAS again. Bump it to rotate the value.
+- `http_user` (String) HTTP basic auth user. Set `http_password_wo` or `http_password` with it.
 - `mail_address` (String) Address that receives the output of each run.
 - `mail_condition` (String) No mail is sent when the output contains this word.
 - `mail_subject` (String) `default`, or `comment` to use the comment as subject.

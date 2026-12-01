@@ -16,9 +16,12 @@ resource "allinkl_mail_account" "info" {
   # is a separate allinkl_mail_forward.
   sender_aliases = ["contact@example.com"]
 
-  # Standard filters: names from data.allinkl_mail_filters, content
-  # filters with an action.
-  filters = ["rspamd", "spamc_move:move=Junk"]
+  # Standard filters: names from data.allinkl_mail_filters; content
+  # filters take an action, move and forward a target.
+  filters = [
+    { name = "rspamd" },
+    { name = "spamc_move", action = "move", target = "Junk" },
+  ]
 }
 
 # An existing mailbox adopted without its password: KAS keeps the password it

@@ -62,6 +62,14 @@ terraform/tofu ──plugin protocol──▶ internal/provider ──typed call
   spelling than configured, such as a DNS target with a trailing dot. The state
   keeps the configured value when both denote the same thing, so neither a
   perpetual diff nor an inconsistent-result error follows.
-- **Write-only values stay in the state as configured.** KAS never returns
-  passwords or private keys, so the provider keeps the planned value and does
-  not detect drift on them; an import sets them on the next apply.
+- **Credentials are never read back.** KAS returns no password or private
+  key, so the provider cannot detect drift on them. Each comes in two forms:
+  `<name>_wo`, a write-only argument that reaches KAS but never the plan or
+  state and is sent again when `<name>_wo_version` changes, and `<name>`,
+  kept in the state as configured for tooling before Terraform/OpenTofu 1.11.
+  Creating needs one of them; an import needs neither, and KAS keeps the
+  credential it has (`internal/provider/secret.go`).
+- **Adopted objects keep what they have.** `allinkl_domain_settings` manages a
+  domain that existed before it, so a setting left out of the configuration
+  keeps its current value rather than a default. Resources that create their
+  object, such as `allinkl_subdomain`, do have defaults.

@@ -240,15 +240,40 @@ func (r *subdomainResource) Delete(ctx context.Context, req resource.DeleteReque
 }
 
 // ImportState supports `terraform import allinkl_subdomain.blog blog.example.com`.
-// The first label becomes `name`, the rest `domain`.
+// The longest domain of the account that ends the host name becomes
+// `domain`, the rest `name` — so `a.b.example.com` splits into `a.b` and
+// `example.com`, and `blog.example.co.uk` into `blog` and `example.co.uk`.
 func (r *subdomainResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	name, domain, ok := strings.Cut(req.ID, ".")
-	if !ok || name == "" || domain == "" {
+	domains, err := r.client.Domains.List(ctx)
+	if err != nil {
+		resp.Diagnostics.AddError("Failed to list domains", err.Error())
+		return
+	}
+	names := make([]string, 0, len(domains))
+	for _, d := range domains {
+		names = append(names, d.Name)
+	}
+	name, domain, ok := splitSubdomain(req.ID, names)
+	if !ok {
 		resp.Diagnostics.AddError("Invalid import id",
-			"Expected the full host name as import id, e.g. blog.example.com.")
+			fmt.Sprintf("Expected the full host name of a subdomain, e.g. blog.example.com; %q does not end in a "+
+				"domain of this KAS account.", req.ID))
 		return
 	}
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), name)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("domain"), domain)...)
+}
+
+// splitSubdomain splits fqdn at the longest of domains that ends it, letter
+// case ignored. The host name keeps its spelling.
+func splitSubdomain(fqdn string, domains []string) (name, domain string, ok bool) {
+	lower := strings.ToLower(fqdn)
+	for _, d := range domains {
+		suffix := "." + strings.ToLower(d)
+		if strings.HasSuffix(lower, suffix) && len(lower) > len(suffix) && len(d) > len(domain) {
+			name, domain, ok = fqdn[:len(fqdn)-len(suffix)], fqdn[len(fqdn)-len(d):], true
+		}
+	}
+	return name, domain, ok
 }

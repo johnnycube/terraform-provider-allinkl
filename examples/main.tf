@@ -59,12 +59,13 @@ variable "mailbox_password" {
   sensitive = true
 }
 
-# A mailbox info@example.com. The password is write-only against the API but
-# (as with all Terraform secrets) ends up in the state file - protect it.
+# A mailbox info@example.com. password_wo reaches KAS but never the plan or
+# state; bump password_wo_version to send a changed value.
 resource "allinkl_mail_account" "info" {
-  local_part = "info"
-  domain     = "example.com"
-  password   = var.mailbox_password
+  local_part          = "info"
+  domain              = "example.com"
+  password_wo         = var.mailbox_password
+  password_wo_version = 1
 
   copy_addresses = ["archive@example.org"]
 }

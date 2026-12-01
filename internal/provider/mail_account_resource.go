@@ -12,11 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -31,7 +32,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
-	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 
 	"github.com/johnnycube/kasapi"
@@ -60,14 +60,14 @@ type mailAccountModel struct {
 	Password         types.String `tfsdk:"password"`
 	PasswordWO       types.String `tfsdk:"password_wo"`
 	PasswordWOVer    types.Int64  `tfsdk:"password_wo_version"`
-	CopyAddresses    types.List   `tfsdk:"copy_addresses"`
-	SenderAliases    types.List   `tfsdk:"sender_aliases"`
+	CopyAddresses    types.Set    `tfsdk:"copy_addresses"`
+	SenderAliases    types.Set    `tfsdk:"sender_aliases"`
 	Address          types.String `tfsdk:"address"`
 	State            types.String `tfsdk:"state"`
-	AllowedClients   types.List   `tfsdk:"allowed_clients"`
+	AllowedClients   types.Set    `tfsdk:"allowed_clients"`
 	WebmailAutologin types.Bool   `tfsdk:"webmail_autologin"`
 	Responder        types.Object `tfsdk:"responder"`
-	Filters          types.List   `tfsdk:"filters"`
+	Filters          types.Set    `tfsdk:"filters"`
 	SpamFilters      types.List   `tfsdk:"spam_filters"`
 }
 
@@ -164,14 +164,71 @@ func responderObject(ctx context.Context, r kasapi.Responder, prev types.Object,
 	return obj
 }
 
-// filtersFrom parses "name" or "name:action" entries.
-func filtersFrom(entries []string) []kasapi.MailFilter {
+// mailFilterModel is one entry of `filters`.
+type mailFilterModel struct {
+	Name   types.String `tfsdk:"name"`
+	Action types.String `tfsdk:"action"`
+	Target types.String `tfsdk:"target"`
+}
+
+var mailFilterAttrTypes = map[string]attr.Type{
+	"name": types.StringType, "action": types.StringType, "target": types.StringType,
+}
+
+// mailFilterActions lists the actions of content filters; the ones with
+// true take a target.
+var mailFilterActions = map[string]bool{"delete": false, "mark": false, "move": true, "forward": true}
+
+// filtersFrom converts the `filters` set into kasapi filters. KAS spells an
+// action with its target as `move=<folder>` or `forward=<address>`.
+func filtersFrom(ctx context.Context, set types.Set, diags *diag.Diagnostics) []kasapi.MailFilter {
+	if set.IsNull() || set.IsUnknown() {
+		return nil
+	}
+	var entries []mailFilterModel
+	diags.Append(set.ElementsAs(ctx, &entries, false)...)
 	out := make([]kasapi.MailFilter, 0, len(entries))
 	for _, e := range entries {
-		name, action, _ := strings.Cut(e, ":")
-		out = append(out, kasapi.MailFilter{Name: name, Action: action})
+		action := e.Action.ValueString()
+		if t := e.Target.ValueString(); t != "" {
+			action += "=" + t
+		}
+		out = append(out, kasapi.MailFilter{Name: e.Name.ValueString(), Action: action})
 	}
 	return out
+}
+
+// mailFilterValidator checks that `target` comes with the actions that take
+// one, and only with them.
+type mailFilterValidator struct{}
+
+func (mailFilterValidator) Description(context.Context) string {
+	return "`target` is set for the actions `move` and `forward`, and only for them"
+}
+
+func (v mailFilterValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (mailFilterValidator) ValidateObject(_ context.Context, req validator.ObjectRequest, resp *validator.ObjectResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	attrs := req.ConfigValue.Attributes()
+	action, _ := attrs["action"].(types.String)
+	target, _ := attrs["target"].(types.String)
+	if action.IsUnknown() || target.IsUnknown() {
+		return
+	}
+	needs := mailFilterActions[action.ValueString()]
+	switch {
+	case needs && target.IsNull():
+		resp.Diagnostics.AddAttributeError(req.Path.AtName("target"), "Missing filter target",
+			fmt.Sprintf("The action %q needs a target: a folder for move, an address for forward.", action.ValueString()))
+	case !needs && !target.IsNull():
+		resp.Diagnostics.AddAttributeError(req.Path.AtName("target"), "Unexpected filter target",
+			"Only the actions move and forward take a target.")
+	}
 }
 
 func (r *mailAccountResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -181,7 +238,7 @@ func (r *mailAccountResource) Metadata(_ context.Context, req resource.MetadataR
 func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a mailbox hosted at all-inkl.com (KAS).",
-		Version:             1,
+		Version:             2,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:            true,
@@ -241,23 +298,23 @@ func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest
 					int64validator.AlsoRequires(path.MatchRoot("password_wo")),
 				},
 			},
-			"copy_addresses": schema.ListAttribute{
+			"copy_addresses": schema.SetAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
 				MarkdownDescription: "Addresses that receive a copy of every incoming mail.",
-				Validators: []validator.List{
-					listvalidator.SizeAtMost(10),
-					listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(3)),
+				Validators: []validator.Set{
+					setvalidator.SizeAtMost(10),
+					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(3)),
 				},
 			},
-			"sender_aliases": schema.ListAttribute{
+			"sender_aliases": schema.SetAttribute{
 				Optional:    true,
 				ElementType: types.StringType,
 				MarkdownDescription: "Addresses the mailbox may use in the FROM header when sending. " +
 					"Aliases only affect sending; to receive mail under an alias, create an " +
 					"`allinkl_mail_forward` pointing at this mailbox instead.",
-				Validators: []validator.List{
-					listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(3)),
+				Validators: []validator.Set{
+					setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(3)),
 				},
 			},
 			"address": schema.StringAttribute{
@@ -272,11 +329,11 @@ func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"retrievable) or `forbidden` (rejects mail and blocks retrieval).",
 				Validators: []validator.String{stringvalidator.OneOf("active", "receive_disabled", "forbidden")},
 			},
-			"allowed_clients": schema.ListAttribute{
+			"allowed_clients": schema.SetAttribute{
 				Optional:            true,
 				ElementType:         types.StringType,
 				MarkdownDescription: "Clients allowed to access the mailbox: IP addresses, CIDR networks or `webmail`. Unset means unrestricted.",
-				Validators:          []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
+				Validators:          []validator.Set{setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
 			},
 			"webmail_autologin": schema.BoolAttribute{
 				Optional:            true,
@@ -314,14 +371,38 @@ func (r *mailAccountResource) Schema(_ context.Context, _ resource.SchemaRequest
 					},
 				},
 			},
-			"filters": schema.ListAttribute{
-				Optional:    true,
-				ElementType: types.StringType,
-				MarkdownDescription: "Standard filters, each `name` or `name:action` (`delete`, `mark`, `move=<folder>`, " +
-					"`forward=<address>`; actions apply to content filters). `allinkl_mail_filters` lists the names. " +
-					"Write-only: KAS reports active filters under other names, see `spam_filters`, so a change " +
-					"at KAS is not detected.",
-				Validators: []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
+			"filters": schema.SetNestedAttribute{
+				Optional: true,
+				MarkdownDescription: "Standard filters of the mailbox; `allinkl_mail_filters` lists the names. " +
+					"Not read back from KAS: KAS reports active filters under other names, see `spam_filters`, " +
+					"so a change at KAS is not detected.",
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name": schema.StringAttribute{
+							Required:            true,
+							MarkdownDescription: "Filter name as `allinkl_mail_filters` lists it.",
+							Validators: []validator.String{
+								stringvalidator.LengthAtLeast(1),
+								stringvalidator.RegexMatches(regexp.MustCompile(`^[^;:]+$`), "must not contain `;` or `:`"),
+							},
+						},
+						"action": schema.StringAttribute{
+							Optional: true,
+							MarkdownDescription: "What a content filter does with a match: `delete`, `mark`, `move` " +
+								"(into the folder `target`) or `forward` (to the address `target`). Other filters take none.",
+							Validators: []validator.String{stringvalidator.OneOf("delete", "mark", "move", "forward")},
+						},
+						"target": schema.StringAttribute{
+							Optional:            true,
+							MarkdownDescription: "Folder for `move`, address for `forward`.",
+							Validators: []validator.String{
+								stringvalidator.LengthAtLeast(1),
+								stringvalidator.RegexMatches(regexp.MustCompile(`^[^;]+$`), "must not contain `;`"),
+							},
+						},
+					},
+					Validators: []validator.Object{mailFilterValidator{}},
+				},
 			},
 			"spam_filters": schema.ListAttribute{
 				Computed:            true,
@@ -378,8 +459,8 @@ func (r *mailAccountResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	copies := listToStrings(ctx, plan.CopyAddresses, &resp.Diagnostics)
-	aliases := listToStrings(ctx, plan.SenderAliases, &resp.Diagnostics)
+	copies := setToStrings(ctx, plan.CopyAddresses, &resp.Diagnostics)
+	aliases := setToStrings(ctx, plan.SenderAliases, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -390,7 +471,7 @@ func (r *mailAccountResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	clients := listToStrings(ctx, plan.AllowedClients, &resp.Diagnostics)
+	clients := setToStrings(ctx, plan.AllowedClients, &resp.Diagnostics)
 	responder := responderFromObject(ctx, plan.Responder, &resp.Diagnostics)
 	password := createPassword(ctx, plan.Password, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -480,8 +561,8 @@ func (r *mailAccountResource) applyAfterCreate(ctx context.Context, login string
 			return
 		}
 	}
-	if filters := listToStrings(ctx, plan.Filters, diags); len(filters) > 0 {
-		if err := r.client.Mail.SetFilters(ctx, login, filtersFrom(filters)); err != nil {
+	if filters := filtersFrom(ctx, plan.Filters, diags); len(filters) > 0 {
+		if err := r.client.Mail.SetFilters(ctx, login, filters); err != nil {
 			diags.AddError("Failed to set mail filters", err.Error())
 		}
 	}
@@ -497,21 +578,15 @@ func (r *mailAccountResource) refresh(ctx context.Context, m *mailAccountModel, 
 	m.fill(ctx, acc, diags)
 }
 
-// fill copies the state KAS reports into the model; password and filters are
-// write-only and stay as they are.
+// fill copies the state KAS reports into the model. KAS reports neither the
+// password nor the filters as configured, so both stay as they are.
 func (m *mailAccountModel) fill(ctx context.Context, acc *kasapi.MailAccount, diags *diag.Diagnostics) {
 	m.LocalPart = types.StringValue(acc.LocalPart)
 	m.Domain = types.StringValue(acc.Domain)
 	m.Address = types.StringValue(acc.Address())
-	if len(acc.CopyAddresses) > 0 || !m.CopyAddresses.IsNull() {
-		m.CopyAddresses = stringsToList(ctx, acc.CopyAddresses, diags)
-	}
-	if len(acc.SenderAliases) > 0 || !m.SenderAliases.IsNull() {
-		m.SenderAliases = stringsToList(ctx, acc.SenderAliases, diags)
-	}
-	if len(acc.AllowNets) > 0 || !m.AllowedClients.IsNull() {
-		m.AllowedClients = stringsToList(ctx, acc.AllowNets, diags)
-	}
+	m.CopyAddresses = refreshSet(ctx, m.CopyAddresses, acc.CopyAddresses, diags)
+	m.SenderAliases = refreshSet(ctx, m.SenderAliases, acc.SenderAliases, diags)
+	m.AllowedClients = refreshSet(ctx, m.AllowedClients, acc.AllowNets, diags)
 	m.State = types.StringValue(mailStateName(acc.State))
 	m.WebmailAutologin = types.BoolValue(acc.WebmailAutologin)
 	m.Responder = responderObject(ctx, acc.Responder, m.Responder, diags)
@@ -587,10 +662,10 @@ type mailUpdate struct {
 // wo is the configured password_wo, which the plan never carries.
 func (r *mailAccountResource) updates(ctx context.Context, login string, plan, state *mailAccountModel, wo types.String, diags *diag.Diagnostics) []mailUpdate {
 	mail := r.client.Mail
-	// list converts a list attribute first; a conversion error lands in diags.
-	list := func(l types.List, call func([]string) error) func() error {
+	// set converts a set attribute first; a conversion error lands in diags.
+	set := func(l types.Set, call func([]string) error) func() error {
 		return func() error {
-			v := listToStrings(ctx, l, diags)
+			v := setToStrings(ctx, l, diags)
 			if diags.HasError() {
 				return nil
 			}
@@ -608,13 +683,13 @@ func (r *mailAccountResource) updates(ctx context.Context, login string, plan, s
 			}
 			return mail.UpdatePassword(ctx, login, wo.ValueString())
 		}},
-		{!plan.CopyAddresses.Equal(state.CopyAddresses), "Failed to update copy addresses", list(plan.CopyAddresses, func(v []string) error {
+		{!plan.CopyAddresses.Equal(state.CopyAddresses), "Failed to update copy addresses", set(plan.CopyAddresses, func(v []string) error {
 			return mail.UpdateCopyAddresses(ctx, login, v)
 		})},
-		{!plan.SenderAliases.Equal(state.SenderAliases), "Failed to update sender aliases", list(plan.SenderAliases, func(v []string) error {
+		{!plan.SenderAliases.Equal(state.SenderAliases), "Failed to update sender aliases", set(plan.SenderAliases, func(v []string) error {
 			return mail.UpdateSenderAliases(ctx, login, v)
 		})},
-		{!plan.AllowedClients.Equal(state.AllowedClients), "Failed to update allowed clients", list(plan.AllowedClients, func(v []string) error {
+		{!plan.AllowedClients.Equal(state.AllowedClients), "Failed to update allowed clients", set(plan.AllowedClients, func(v []string) error {
 			return mail.UpdateAllowNets(ctx, login, v)
 		})},
 		{!plan.State.Equal(state.State), "Failed to update mailbox state", func() error {
@@ -630,12 +705,16 @@ func (r *mailAccountResource) updates(ctx context.Context, login string, plan, s
 			}
 			return mail.UpdateResponder(ctx, login, responder)
 		}},
-		{!plan.Filters.Equal(state.Filters), "Failed to update mail filters", list(plan.Filters, func(v []string) error {
-			if len(v) == 0 {
+		{!plan.Filters.Equal(state.Filters), "Failed to update mail filters", func() error {
+			filters := filtersFrom(ctx, plan.Filters, diags)
+			if diags.HasError() {
+				return nil
+			}
+			if len(filters) == 0 {
 				return mail.DeleteFilters(ctx, login)
 			}
-			return mail.SetFilters(ctx, login, filtersFrom(v))
-		})},
+			return mail.SetFilters(ctx, login, filters)
+		}},
 	}
 }
 
@@ -659,33 +738,89 @@ func (r *mailAccountResource) ImportState(ctx context.Context, req resource.Impo
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// UpgradeState moves version 0 state (provider 0.4.x and older, password
-// required) to version 1. The upgrader cannot see the configuration, so it
-// drops the stored password: configurations with password_wo or without a
-// password keep none, and a legacy password is set again on the next apply.
+// UpgradeState moves older state to version 2. Version 0 (provider 0.4.x
+// and older) required a password; version 1 (0.5.x) held `filters` as
+// strings and the address lists as lists. The JSON of a list reads as a set,
+// so only the filters and the password need work.
 func (r *mailAccountResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
 	return map[int64]resource.StateUpgrader{
 		0: {StateUpgrader: upgradeMailAccountV0},
+		1: {StateUpgrader: upgradeMailAccountV1},
 	}
 }
 
+// upgradeMailAccountV0 drops the stored password, then upgrades as from
+// version 1. The upgrader cannot see the configuration: configurations with
+// password_wo or without a password keep none, and a legacy password is set
+// again on the next apply.
 func upgradeMailAccountV0(_ context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
-	if req.RawState == nil {
-		resp.Diagnostics.AddError("Missing prior state", "The mail account has no state to upgrade.")
-		return
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(req.RawState.JSON, &raw); err != nil {
-		resp.Diagnostics.AddError("Unreadable prior state", "The mail account state is not a JSON object.")
+	raw, ok := rawState(req, resp)
+	if !ok {
 		return
 	}
 	for _, k := range []string{"password", "password_wo", "password_wo_version"} {
 		raw[k] = json.RawMessage("null")
 	}
-	out, err := json.Marshal(raw)
-	if err != nil {
-		resp.Diagnostics.AddError("Failed to upgrade state", err.Error())
+	upgradeMailFilters(raw, resp)
+}
+
+// upgradeMailAccountV1 turns the filter strings into objects.
+func upgradeMailAccountV1(_ context.Context, req resource.UpgradeStateRequest, resp *resource.UpgradeStateResponse) {
+	raw, ok := rawState(req, resp)
+	if !ok {
 		return
 	}
-	resp.DynamicValue = &tfprotov6.DynamicValue{JSON: out}
+	upgradeMailFilters(raw, resp)
+}
+
+// upgradeMailFilters rewrites the version 1 filter entries `name` and
+// `name:action`, where action is `delete`, `mark`, `move=<folder>` or
+// `forward=<address>`, as objects, and writes the state.
+func upgradeMailFilters(raw map[string]json.RawMessage, resp *resource.UpgradeStateResponse) {
+	if f, ok := raw["filters"]; ok && string(f) != "null" {
+		var entries []string
+		if err := json.Unmarshal(f, &entries); err != nil {
+			resp.Diagnostics.AddError("Unreadable prior state", "The mail account filters are not a list of strings.")
+			return
+		}
+		out := make([]mailFilterJSON, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, parseMailFilter(e))
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			resp.Diagnostics.AddError("Failed to upgrade state", err.Error())
+			return
+		}
+		raw["filters"] = b
+	}
+	writeState(raw, resp)
+}
+
+// mailFilterJSON is the state encoding of one `filters` object.
+type mailFilterJSON struct {
+	Name   string  `json:"name"`
+	Action *string `json:"action"`
+	Target *string `json:"target"`
+}
+
+// parseMailFilter splits a version 1 filter string. An action the
+// provider did not accept before stays whole in `action`, so the next plan
+// reports it instead of losing it.
+func parseMailFilter(e string) mailFilterJSON {
+	name, action, ok := strings.Cut(e, ":")
+	out := mailFilterJSON{Name: name}
+	if !ok || action == "" {
+		return out
+	}
+	kind, target, hasTarget := strings.Cut(action, "=")
+	if _, known := mailFilterActions[kind]; !known || hasTarget != mailFilterActions[kind] {
+		out.Action = &action
+		return out
+	}
+	out.Action = &kind
+	if hasTarget {
+		out.Target = &target
+	}
+	return out
 }

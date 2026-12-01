@@ -27,7 +27,7 @@ resource "allinkl_mail_forward" "sales" {
 
 - `domain` (String) Domain part of the source address. Changing it forces a new forward.
 - `local_part` (String) Part of the source address before the `@`. Changing it forces a new forward.
-- `targets` (List of String) Destination addresses (1-10).
+- `targets` (Set of String) Destination addresses (1-10).
 
 ### Read-Only
 

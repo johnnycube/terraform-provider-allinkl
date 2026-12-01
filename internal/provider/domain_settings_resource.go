@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -91,6 +94,21 @@ func (r *domainSettingsResource) Schema(_ context.Context, _ resource.SchemaRequ
 			Computed:            true,
 			MarkdownDescription: "Document root path relative to the account root, or the redirect target URL when `redirect_status` is set.",
 			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		// The domain exists before the resource adopts it, so unset
+		// settings keep what the domain has instead of a default.
+		"redirect_status": schema.Int64Attribute{
+			Optional:            true,
+			Computed:            true,
+			MarkdownDescription: descRedirect + " Left unset, the domain keeps its current value.",
+			Validators:          []validator.Int64{int64validator.OneOf(0, 301, 302, 307)},
+			PlanModifiers:       []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
+		},
+		"active": schema.BoolAttribute{
+			Optional:            true,
+			Computed:            true,
+			MarkdownDescription: descActive + " Left unset, the domain keeps its current value.",
+			PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
 		},
 		"dkim_selector": schema.StringAttribute{
 			Computed:            true,

@@ -30,7 +30,10 @@ var (
 	_ resource.Resource                = (*ddnsUserResource)(nil)
 	_ resource.ResourceWithConfigure   = (*ddnsUserResource)(nil)
 	_ resource.ResourceWithImportState = (*ddnsUserResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*ddnsUserResource)(nil)
 )
+
+var ddnsPassword = secret{name: "password", what: "DDNS password", required: true}
 
 func NewDDNSUserResource() resource.Resource {
 	return &ddnsUserResource{}
@@ -47,6 +50,8 @@ type ddnsUserModel struct {
 	Host        types.String `tfsdk:"host"`
 	Comment     types.String `tfsdk:"comment"`
 	Password    types.String `tfsdk:"password"`
+	PassWO      types.String `tfsdk:"password_wo"`
+	PassWOVer   types.Int64  `tfsdk:"password_wo_version"`
 	TargetIP    types.String `tfsdk:"target_ip"`
 	DualStack   types.Bool   `tfsdk:"dual_stack"`
 	CurrentIP   types.String `tfsdk:"current_ip"`
@@ -72,65 +77,78 @@ func (r *ddnsUserResource) Metadata(_ context.Context, req resource.MetadataRequ
 }
 
 func (r *ddnsUserResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	attrs := ddnsPassword.attributes("Password the DDNS client authenticates with.", stringvalidator.LengthAtLeast(8))
+	for k, v := range map[string]schema.Attribute{
+		"id": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "KAS-assigned login, e.g. `dyn0123456`.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"zone": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Zone of the host, e.g. `example.com`. Changing it forces a new login.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(3)},
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+		},
+		"label": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Host label inside the zone, e.g. `home`. Changing it forces a new login.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+		},
+		"host": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "The full host name, `label.zone`.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"comment": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Free text describing the login. KAS requires one.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+		},
+		"target_ip": schema.StringAttribute{
+			Optional: true,
+			Computed: true,
+			MarkdownDescription: "Initial IPv4 address of the host, used on create; creating a login needs it. " +
+				"The DDNS client moves the address afterwards, so the attribute is not refreshed from KAS and a " +
+				"change only updates the state; `current_ip` holds the live value. An import takes the live address.",
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"dual_stack": schema.BoolAttribute{
+			Optional:            true,
+			Computed:            true,
+			Default:             booldefault.StaticBool(false),
+			MarkdownDescription: "Let the host carry an A and an AAAA record.",
+		},
+		"current_ip": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "IPv4 address the host points at now.",
+		},
+		"current_ipv6": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "IPv6 address the host points at now, in dual-stack mode.",
+		},
+	} {
+		attrs[k] = v
+	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a dynamic DNS login of the all-inkl.com (KAS) account: one host name that a router " +
 			"or script keeps pointed at its current address with the login and password.",
-		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "KAS-assigned login, e.g. `dyn0123456`.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"zone": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Zone of the host, e.g. `example.com`. Changing it forces a new login.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(3)},
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
-			"label": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Host label inside the zone, e.g. `home`. Changing it forces a new login.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
-			"host": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "The full host name, `label.zone`.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"comment": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Free text describing the login. KAS requires one.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
-			},
-			"password": schema.StringAttribute{
-				Required:  true,
-				Sensitive: true,
-				MarkdownDescription: "Password the DDNS client authenticates with. Write-only: drift is not detectable; " +
-					"changing the value updates it. As with all Terraform secrets, the value is stored in the state file.",
-				Validators: []validator.String{stringvalidator.LengthAtLeast(8)},
-			},
-			"target_ip": schema.StringAttribute{
-				Required: true,
-				MarkdownDescription: "Initial IPv4 address of the host. The DDNS client moves it afterwards, so the " +
-					"attribute is not refreshed from KAS; `current_ip` holds the live value. Changing it forces a new login.",
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-			},
-			"dual_stack": schema.BoolAttribute{
-				Optional:            true,
-				Computed:            true,
-				Default:             booldefault.StaticBool(false),
-				MarkdownDescription: "Let the host carry an A and an AAAA record.",
-			},
-			"current_ip": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "IPv4 address the host points at now.",
-			},
-			"current_ipv6": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "IPv6 address the host points at now, in dual-stack mode.",
-			},
-		},
+		Attributes: attrs,
+	}
+}
+
+// ModifyPlan requires a password and a target address on create.
+func (r *ddnsUserResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	ddnsPassword.requireOnCreate(ctx, req, resp)
+	if req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() {
+		return
+	}
+	var ip types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("target_ip"), &ip)...)
+	if !resp.Diagnostics.HasError() && ip.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("target_ip"), "Missing target address",
+			"Creating a DDNS login needs target_ip, the address the host points at until the DDNS client reports one.")
 	}
 }
 
@@ -153,10 +171,14 @@ func (r *ddnsUserResource) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	password := ddnsPassword.value(ctx, plan.Password, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	login, err := r.client.DDNS.Create(ctx, kasapi.DDNSUser{
 		Zone: plan.Zone.ValueString(), Label: plan.Label.ValueString(), Comment: plan.Comment.ValueString(),
 		TargetIP: plan.TargetIP.ValueString(), DualStack: plan.DualStack.ValueBool(),
-	}, plan.Password.ValueString())
+	}, password)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create DDNS user", err.Error())
 		return
@@ -206,14 +228,19 @@ func (r *ddnsUserResource) Update(ctx context.Context, req resource.UpdateReques
 	plan.CurrentIP, plan.CurrentIPv6 = state.CurrentIP, state.CurrentIPv6
 
 	if !plan.Comment.Equal(state.Comment) || !plan.DualStack.Equal(state.DualStack) {
-		err := r.client.DDNS.Update(ctx, kasapi.DDNSUser{Login: login, Comment: plan.Comment.ValueString(), DualStack: plan.DualStack.ValueBool()})
+		comment, dualStack := plan.Comment.ValueString(), plan.DualStack.ValueBool()
+		err := r.client.DDNS.Update(ctx, login, kasapi.DDNSUserUpdate{Comment: &comment, DualStack: &dualStack})
 		if err != nil {
 			resp.Diagnostics.AddError("Failed to update DDNS user", err.Error())
 			return
 		}
 	}
-	if !plan.Password.Equal(state.Password) {
-		if err := r.client.DDNS.UpdatePassword(ctx, login, plan.Password.ValueString()); err != nil {
+	password, send := ddnsPassword.changed(ctx, plan.Password, state.Password, plan.PassWOVer, state.PassWOVer, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if send {
+		if err := r.client.DDNS.UpdatePassword(ctx, login, password); err != nil {
 			resp.Diagnostics.AddError("Failed to update DDNS password", err.Error())
 			return
 		}
@@ -234,8 +261,9 @@ func (r *ddnsUserResource) Delete(ctx context.Context, req resource.DeleteReques
 }
 
 // ImportState supports `terraform import allinkl_ddns_user.home dyn0123456`.
-// The next apply sets the password to the configured value, because the API
-// cannot read the existing one.
+// Without a password in the configuration the KAS password stays as it is;
+// `password` or `password_wo_version` set it on the next apply. target_ip
+// takes the live address.
 func (r *ddnsUserResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }

@@ -1,6 +1,6 @@
 # terraform-provider-allinkl
 
-[![CI](https://github.com/johnnycube/terraform-provider-allinkl/actions/workflows/ci.yml/badge.svg)](https://github.com/johnnycube/terraform-provider-allinkl/actions/workflows/ci.yml)
+[![CI](https://github.com/johnnycube/terraform-provider-allinkl/actions/workflows/check.yml/badge.svg)](https://github.com/johnnycube/terraform-provider-allinkl/actions/workflows/check.yml)
 [![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 
 A Terraform and OpenTofu provider for all-inkl.com (KAS) hosting. It manages
@@ -24,7 +24,7 @@ terraform {
   required_providers {
     allinkl = {
       source  = "johnnycube/allinkl"
-      version = "~> 0.1"
+      version = "~> 1.0"
     }
   }
 }
@@ -79,16 +79,29 @@ resource "allinkl_mail_account" "info" {
 resource "allinkl_mail_forward" "sales" {
   local_part = "sales"
   domain     = "example.com"
-  targets    = ["alice@example.org", "bob@example.org"]   # 1–10 targets
+  targets    = ["alice@example.org", "bob@example.org"]   # a set of 1–10 targets
 }
 ```
 
 A mailbox also takes `state` (`active`, `receive_disabled`, `forbidden`),
 `allowed_clients`, `webmail_autologin`, `filters` and a `responder` block for
-the autoresponder; see the resource documentation. `filters` is write-only:
-KAS reports active filters under other names than the ones it accepts, so a
-filter changed in the panel is not detected as drift. `spam_filters` shows
-what KAS reports. The account `id` is the
+the autoresponder; see the resource documentation. Each filter is an object
+with a `name` from `allinkl_mail_filters` and, for content filters, an `action`
+(`delete`, `mark`, `move`, `forward`) with a `target` for `move` and `forward`:
+
+```hcl
+  filters = [
+    { name = "rspamd" },
+    { name = "spamc_move", action = "move", target = "Junk" },
+  ]
+```
+
+`filters` is not read back: KAS reports active filters under other names than
+the ones it accepts, so a filter changed in the panel is not detected as
+drift. `spam_filters` shows what KAS reports. Address arguments — `targets`,
+`copy_addresses`, `sender_aliases`, `allowed_clients` and the database's
+`allowed_hosts` — are sets: order carries no meaning at KAS, so none shows up
+as a diff. The account `id` is the
 KAS-assigned mail login (`m1234567`), which is also the IMAP/SMTP username. KAS has no standalone alias objects: `sender_aliases` are
 the addresses a mailbox may use in the FROM header when sending; to receive
 mail under an alias, create an `allinkl_mail_forward` pointing at the mailbox.
@@ -136,20 +149,25 @@ TLS state of the host as `tls`. A subdomain created without `php_version` gets
 the KAS default, which the API documents as 7.1 — set one.
 
 `allinkl_domain_settings` adopts a domain; it never registers, transfers or
-deletes one, and destroying it only forgets the domain. Import with
+deletes one, and destroying it only forgets the domain. Settings left out of
+the configuration keep the value the domain has — the domain existed before
+the resource, so there is no default to reset it to. Import with
 `terraform import allinkl_subdomain.blog blog.example.com` and
-`terraform import allinkl_domain_settings.main example.com`.
+`terraform import allinkl_domain_settings.main example.com`. The subdomain
+import splits the host name at the longest domain of the account that ends
+it, so `a.b.example.com` imports as name `a.b` in `example.com`.
 
 ### `allinkl_tls_certificate`
 
 ```hcl
 resource "allinkl_tls_certificate" "www" {
-  host         = "www.example.com"
-  certificate  = file("certs/www.example.com.crt")
-  private_key  = file("certs/www.example.com.key")
-  bundle       = file("certs/chain.pem")
-  force_https  = true
-  hsts_max_age = 31536000
+  host                   = "www.example.com"
+  certificate            = file("certs/www.example.com.crt")
+  private_key_wo         = file("certs/www.example.com.key")
+  private_key_wo_version = 1
+  bundle                 = file("certs/chain.pem")
+  force_https            = true
+  hsts_max_age           = 31536000
 }
 ```
 
@@ -164,16 +182,18 @@ deactivates the certificate; KAS has no call that removes one.
 
 ```hcl
 resource "allinkl_ftp_user" "logs" {
-  path     = "/logs/"
-  comment  = "log reader"
-  password = var.ftp_password
-  write    = false               # read, write, list and virus_scan default to true
+  path                = "/logs/"
+  comment             = "log reader"
+  password_wo         = var.ftp_password
+  password_wo_version = 1
+  write               = false   # read, write, list and virus_scan default to true
 }
 
 resource "allinkl_database" "shop" {
-  comment       = "shop"
-  password      = var.database_password
-  allowed_hosts = ["203.0.113.7"]
+  comment             = "shop"
+  password_wo         = var.database_password
+  password_wo_version = 1
+  allowed_hosts       = ["203.0.113.7"]
 }
 
 resource "allinkl_cronjob" "nightly" {
@@ -184,17 +204,26 @@ resource "allinkl_cronjob" "nightly" {
 }
 
 resource "allinkl_ddns_user" "home" {
-  zone      = "example.com"
-  label     = "home"
-  comment   = "at home"
-  password  = var.ddns_password
-  target_ip = "203.0.113.4"          # initial address; the DDNS client moves it
+  zone                = "example.com"
+  label               = "home"
+  comment             = "at home"
+  password_wo         = var.ddns_password
+  password_wo_version = 1
+  target_ip           = "203.0.113.4"   # initial address, used on create
 }
 ```
 
 KAS assigns the logins (`f0123456`, `d0123456`, `dyn0123456`) and the cronjob
-id; each is the resource `id` and the import id. Passwords are write-only, as
-for mailboxes.
+id; each is the resource `id` and the import id. `target_ip` is the address
+the host starts with — the DDNS client moves it afterwards, so a changed value
+only updates the state and an import takes the live address.
+
+Every credential comes in the two forms the mailbox has: `password_wo` (and
+`http_password_wo`, `private_key_wo` on cronjobs and certificates) with its
+`_wo_version`, kept out of the plan and state, and `password` (`http_password`,
+`private_key`), stored in both for Terraform/OpenTofu before 1.11. Creating a
+login or certificate needs one of them; an import needs neither, and without
+one KAS keeps the credential it has.
 
 ## Data sources
 
@@ -232,8 +261,8 @@ go into `allinkl_mail_account.filters`.
   is short-lived, held in memory, and never logged.
 - **Transport.** TLS 1.2 is the floor; responses are size-limited.
 - **State holds secrets.** Terraform persists every attribute except write-only
-  ones such as `allinkl_mail_account.password_wo`, so passwords set through
-  `password` arguments end up in state. Encrypt and access-control it — encrypted remote state
+  ones such as `password_wo` and `private_key_wo`, so credentials set through
+  `password`, `http_password` or `private_key` end up in state. Encrypt and access-control it — encrypted remote state
   is the usual answer.
 - **Validation on both layers.** Schema validators reject malformed input at
   plan time; the library re-validates (RFC 5322 addresses, non-empty IDs) before

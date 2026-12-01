@@ -58,6 +58,13 @@ resource "allinkl_ftp_user" "logs" {
 				ImportStateVerify:       true,
 				ImportStateVerifyIgnore: []string{"password"},
 			},
+			importBlockStep("allinkl_ftp_user.logs", testAccProviderConfig+`
+resource "allinkl_ftp_user" "logs" {
+  path       = "/logs/"
+  comment    = "log reader (read only)"
+  write      = false
+  virus_scan = false
+}`, ""),
 		},
 		CheckDestroy: checkCount(backend, "ftp", 0),
 	})

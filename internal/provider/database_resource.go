@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -28,10 +28,14 @@ import (
 )
 
 var (
-	_ resource.Resource                = (*databaseResource)(nil)
-	_ resource.ResourceWithConfigure   = (*databaseResource)(nil)
-	_ resource.ResourceWithImportState = (*databaseResource)(nil)
+	_ resource.Resource                 = (*databaseResource)(nil)
+	_ resource.ResourceWithConfigure    = (*databaseResource)(nil)
+	_ resource.ResourceWithImportState  = (*databaseResource)(nil)
+	_ resource.ResourceWithModifyPlan   = (*databaseResource)(nil)
+	_ resource.ResourceWithUpgradeState = (*databaseResource)(nil)
 )
+
+var databasePassword = secret{name: "password", what: "database password", required: true}
 
 func NewDatabaseResource() resource.Resource {
 	return &databaseResource{}
@@ -46,7 +50,9 @@ type databaseModel struct {
 	Name         types.String `tfsdk:"name"`
 	Comment      types.String `tfsdk:"comment"`
 	Password     types.String `tfsdk:"password"`
-	AllowedHosts types.List   `tfsdk:"allowed_hosts"`
+	PassWO       types.String `tfsdk:"password_wo"`
+	PassWOVer    types.Int64  `tfsdk:"password_wo_version"`
+	AllowedHosts types.Set    `tfsdk:"allowed_hosts"`
 }
 
 func (m *databaseModel) fill(ctx context.Context, d *kasapi.Database, diags *diag.Diagnostics) {
@@ -60,9 +66,7 @@ func (m *databaseModel) fill(ctx context.Context, d *kasapi.Database, diags *dia
 			hosts = append(hosts, h)
 		}
 	}
-	if len(hosts) > 0 || !m.AllowedHosts.IsNull() {
-		m.AllowedHosts = stringsToList(ctx, hosts, diags)
-	}
+	m.AllowedHosts = refreshSet(ctx, m.AllowedHosts, hosts, diags)
 }
 
 func (r *databaseResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -70,40 +74,49 @@ func (r *databaseResource) Metadata(_ context.Context, req resource.MetadataRequ
 }
 
 func (r *databaseResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
+	attrs := databasePassword.attributes("Password of the database user.", stringvalidator.LengthAtLeast(8))
+	for k, v := range map[string]schema.Attribute{
+		"id": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "KAS-assigned login, e.g. `d0123456`.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"name": schema.StringAttribute{
+			Computed:            true,
+			MarkdownDescription: "Database name; the same as the login.",
+			PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+		},
+		"comment": schema.StringAttribute{
+			Required:            true,
+			MarkdownDescription: "Free text describing the database. KAS requires one.",
+			Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
+		},
+		"allowed_hosts": schema.SetAttribute{
+			Optional:            true,
+			ElementType:         types.StringType,
+			MarkdownDescription: "Hosts allowed to connect from outside: IP addresses or CIDR networks. Unset keeps the database reachable from the hosting environment only; `localhost`, which KAS lists on its own, is not part of the attribute.",
+			Validators:          []validator.Set{setvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
+		},
+	} {
+		attrs[k] = v
+	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Manages a MySQL database of the all-inkl.com (KAS) account. KAS assigns name and login; " +
 			"they are identical. Destroying the resource deletes the database with its data.",
-		Attributes: map[string]schema.Attribute{
-			"id": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "KAS-assigned login, e.g. `d0123456`.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"name": schema.StringAttribute{
-				Computed:            true,
-				MarkdownDescription: "Database name; the same as the login.",
-				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
-			},
-			"comment": schema.StringAttribute{
-				Required:            true,
-				MarkdownDescription: "Free text describing the database. KAS requires one.",
-				Validators:          []validator.String{stringvalidator.LengthAtLeast(1)},
-			},
-			"password": schema.StringAttribute{
-				Required:  true,
-				Sensitive: true,
-				MarkdownDescription: "Password of the database user. Write-only: drift is not detectable; changing the " +
-					"value updates it. As with all Terraform secrets, the value is stored in the state file.",
-				Validators: []validator.String{stringvalidator.LengthAtLeast(8)},
-			},
-			"allowed_hosts": schema.ListAttribute{
-				Optional:            true,
-				ElementType:         types.StringType,
-				MarkdownDescription: "Hosts allowed to connect from outside: IP addresses or CIDR networks. Unset keeps the database reachable from the hosting environment only; `localhost`, which KAS lists on its own, is not part of the attribute.",
-				Validators:          []validator.List{listvalidator.ValueStringsAre(stringvalidator.LengthAtLeast(1))},
-			},
-		},
+		Version:    1,
+		Attributes: attrs,
 	}
+}
+
+// ModifyPlan requires a password on create.
+func (r *databaseResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	databasePassword.requireOnCreate(ctx, req, resp)
+}
+
+// UpgradeState moves version 0 state (provider 0.x, `allowed_hosts` a list)
+// to version 1, where it is a set. The JSON encoding is the same.
+func (r *databaseResource) UpgradeState(context.Context) map[int64]resource.StateUpgrader {
+	return map[int64]resource.StateUpgrader{0: {StateUpgrader: passThroughUpgrader}}
 }
 
 func (r *databaseResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
@@ -125,11 +138,12 @@ func (r *databaseResource) Create(ctx context.Context, req resource.CreateReques
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	hosts := listToStrings(ctx, plan.AllowedHosts, &resp.Diagnostics)
+	hosts := setToStrings(ctx, plan.AllowedHosts, &resp.Diagnostics)
+	password := databasePassword.value(ctx, plan.Password, req.Config, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	login, err := r.client.Databases.Create(ctx, kasapi.Database{Comment: plan.Comment.ValueString(), AllowedHosts: hosts}, plan.Password.ValueString())
+	login, err := r.client.Databases.Create(ctx, kasapi.Database{Comment: plan.Comment.ValueString(), AllowedHosts: hosts}, password)
 	if err != nil {
 		resp.Diagnostics.AddError("Failed to create database", err.Error())
 		return
@@ -178,18 +192,23 @@ func (r *databaseResource) Update(ctx context.Context, req resource.UpdateReques
 	plan.ID, plan.Name = state.ID, state.Name
 
 	if !plan.Comment.Equal(state.Comment) || !plan.AllowedHosts.Equal(state.AllowedHosts) {
-		hosts := listToStrings(ctx, plan.AllowedHosts, &resp.Diagnostics)
+		hosts := setToStrings(ctx, plan.AllowedHosts, &resp.Diagnostics)
 		if resp.Diagnostics.HasError() {
 			return
 		}
-		err := r.client.Databases.Update(ctx, kasapi.Database{Login: login, Comment: plan.Comment.ValueString(), AllowedHosts: hosts})
+		comment := plan.Comment.ValueString()
+		err := r.client.Databases.Update(ctx, login, kasapi.DatabaseUpdate{Comment: &comment, AllowedHosts: &hosts})
 		if err != nil {
 			resp.Diagnostics.AddError("Failed to update database", err.Error())
 			return
 		}
 	}
-	if !plan.Password.Equal(state.Password) {
-		if err := r.client.Databases.UpdatePassword(ctx, login, plan.Password.ValueString()); err != nil {
+	password, send := databasePassword.changed(ctx, plan.Password, state.Password, plan.PassWOVer, state.PassWOVer, req.Config, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if send {
+		if err := r.client.Databases.UpdatePassword(ctx, login, password); err != nil {
 			resp.Diagnostics.AddError("Failed to update database password", err.Error())
 			return
 		}
@@ -209,9 +228,9 @@ func (r *databaseResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 }
 
-// ImportState supports `terraform import allinkl_database.shop d0123456`. The
-// next apply sets the password to the configured value, because the API
-// cannot read the existing one.
+// ImportState supports `terraform import allinkl_database.shop d0123456`.
+// Without a password in the configuration the KAS password stays as it is;
+// `password` or `password_wo_version` set it on the next apply.
 func (r *databaseResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }

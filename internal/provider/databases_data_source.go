@@ -37,7 +37,7 @@ type databasesEntryModel struct {
 	Login        types.String `tfsdk:"login"`
 	Name         types.String `tfsdk:"name"`
 	Comment      types.String `tfsdk:"comment"`
-	AllowedHosts types.List   `tfsdk:"allowed_hosts"`
+	AllowedHosts types.Set    `tfsdk:"allowed_hosts"`
 	UsedSpace    types.Int64  `tfsdk:"used_space"`
 }
 
@@ -57,7 +57,7 @@ func (d *databasesDataSource) Schema(_ context.Context, _ datasource.SchemaReque
 						"login":         schema.StringAttribute{Computed: true, MarkdownDescription: "Database user; the same as the name."},
 						"name":          schema.StringAttribute{Computed: true, MarkdownDescription: "Database name."},
 						"comment":       schema.StringAttribute{Computed: true, MarkdownDescription: "Free text describing the database."},
-						"allowed_hosts": schema.ListAttribute{Computed: true, ElementType: types.StringType, MarkdownDescription: "Allowed hosts as KAS lists them, localhost included."},
+						"allowed_hosts": schema.SetAttribute{Computed: true, ElementType: types.StringType, MarkdownDescription: "Allowed hosts as KAS lists them, localhost included."},
 						"used_space":    schema.Int64Attribute{Computed: true, MarkdownDescription: "Size of the database as KAS reports it."},
 					},
 				},
@@ -98,8 +98,8 @@ func (d *databasesDataSource) Read(ctx context.Context, req datasource.ReadReque
 			Login:        types.StringValue(it.Login),
 			Name:         types.StringValue(it.Name),
 			Comment:      types.StringValue(it.Comment),
-			AllowedHosts: stringsToList(ctx, it.AllowedHosts, &resp.Diagnostics),
-			UsedSpace:    types.Int64Value(int64(it.UsedSpace)),
+			AllowedHosts: stringsToSet(ctx, it.AllowedHosts, &resp.Diagnostics),
+			UsedSpace:    types.Int64Value(it.UsedSpace),
 		})
 	}
 	tflog.Debug(ctx, "read databases", map[string]any{"count": len(data.Databases)})
