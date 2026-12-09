@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.1 (2026-12-09)
+
+Built on [kasapi](https://github.com/johnnycube/kasapi) v1.0.0. No schema or
+behaviour changes.
+
+Changed:
+
+- Dependency updates: `golang.org/x/net` v0.63.0, `golang.org/x/mod` v0.43.0
+  and `golang.org/x/tools` v0.53.0.
+- Releases are signed in the protected `release` environment: the signing key
+  is no longer a repository secret, and a release run waits for maintainer
+  approval (see SECURITY.md).
+
 ## v1.0.0 (2026-12-01)
 
 The first stable release: from here on, resource and data source schemas
