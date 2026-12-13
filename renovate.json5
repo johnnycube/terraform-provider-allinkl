@@ -12,6 +12,9 @@
     'customManagers:makefileVersions',
     'customManagers:githubActionsVersions',
   ],
+  // Everything merges by itself once every check is green, majors included.
+  automerge: true,
+  platformAutomerge: false,
 
   'pre-commit': {
     enabled: true,
@@ -62,18 +65,6 @@
       groupName: 'go dependencies (non-major)',
     },
     {
-      description: 'Major updates (incl. SDK majors) need explicit approval via the dependency dashboard - they may require code changes.',
-      matchManagers: ['gomod'],
-      matchUpdateTypes: ['major'],
-      dependencyDashboardApproval: true,
-    },
-    {
-      description: 'GitHub Actions: digest/non-major bumps automerge once the full CI (unit + acceptance tests) is green.',
-      matchManagers: ['github-actions'],
-      matchUpdateTypes: ['minor', 'patch', 'pin', 'digest'],
-      automerge: true,
-    },
-    {
       description: 'Go toolchain bumps are individual, approval-gated PRs.',
       matchManagers: ['gomod'],
       matchDepTypes: ['golang'],
@@ -84,6 +75,7 @@
 
   osvVulnerabilityAlerts: true,
   vulnerabilityAlerts: {
+    groupName: 'security updates',
     labels: ['security'],
   },
 }
