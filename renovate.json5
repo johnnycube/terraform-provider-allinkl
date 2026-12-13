@@ -75,6 +75,7 @@
 
   osvVulnerabilityAlerts: true,
   vulnerabilityAlerts: {
+    groupName: 'security updates',
     labels: ['security'],
   },
 }
