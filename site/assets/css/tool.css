@@ -1,0 +1,16 @@
+/* The rules of this site alone; the look is family/. */
+
+/* The names of resources are long and have no place to break. In the links to the next and the previous page they would
+   make a phone's window scroll sideways. */
+main a[title^='allinkl_'] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+/* The shortcode `name` lets a name break after an underscore. Only a phone needs that. */
+@media (width >= 40rem) {
+  .content table wbr {
+    display: none;
+  }
+}

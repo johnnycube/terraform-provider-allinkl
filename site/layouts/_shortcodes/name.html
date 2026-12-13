@@ -1,0 +1,4 @@
+{{- /* The name of a resource or data source as code that a narrow table breaks after an underscore and not inside a
+word: {{< name allinkl_dns_record >}}. name.markdown.md is the same for the Markdown of a page. */ -}}
+<code>{{ replace (.Get 0 | htmlEscape) "_" "_<wbr>" | safeHTML }}</code>
+{{- /* no newline after it */ -}}
