@@ -3,6 +3,8 @@
 [![CI](https://github.com/johnnycube/terraform-provider-allinkl/actions/workflows/check.yml/badge.svg)](https://github.com/johnnycube/terraform-provider-allinkl/actions/workflows/check.yml)
 [![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
 
+Documentation: <https://allinkl.johanneskueber.com/terraform/>
+
 A Terraform and OpenTofu provider for all-inkl.com (KAS) hosting. It manages
 DNS records, mailboxes, mail forwards and subdomains through the KAS SOAP API,
 and exposes the account's domains as a data source.

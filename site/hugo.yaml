@@ -1,0 +1,136 @@
+# Site configuration of https://allinkl.johanneskueber.com/terraform/. Build: `hugo --minify` in this directory, check:
+# shared/check.sh. What the four tools for all-inkl.com have in common is family/, copied from the kasapi repository.
+
+baseURL: https://allinkl.johanneskueber.com/terraform/
+locale: en
+title: Terraform provider
+enableRobotsTXT: true
+enableGitInfo: false
+disableKinds: [taxonomy, term, rss]
+
+# versions:begin (written by shared/versions.py, do not edit)
+defaultContentVersion: v1.0 # the latest release, at the root of the site
+versions:
+  v1.0: { weight: 1 }
+  next: { weight: 1000 }
+# versions:end
+
+outputs:
+  home: [html, llms]
+  section: [html, markdown]
+  page: [html, markdown]
+
+module:
+  # Hextra v0.13.0, commit adf732f8d97cb8e149d4aba232a449d41cd9e38c. Pinned in go.mod and go.sum, vendored in _vendor/,
+  # so a build needs no network.
+  imports:
+    - path: github.com/imfing/hextra
+  mounts:
+    # version-mounts:begin (written by shared/versions.py, do not edit)
+    - { source: content, target: content, files: ["! releases/**", "! versions.md"], sites: { matrix: { versions: [next] } } }
+    - { source: versions/v1.0/content, target: content, sites: { matrix: { versions: [v1.0] } } }
+    - { source: content/versions.md, target: content/versions.md, sites: { matrix: { versions: [v1.0] } } }
+    # version-mounts:end
+    # shared/ is what every docs site has (shared/README.md), family/ what the four tools for all-inkl.com share on top of
+    # it (family/README.md). The site's own files win over family/, and family/ over shared/, so the order matters: of
+    # two mounts Hugo takes the first for layouts and the last for assets.
+    - { source: layouts, target: layouts }
+    - { source: family/layouts, target: layouts }
+    - { source: shared/layouts, target: layouts }
+    - { source: shared/assets, target: assets }
+    - { source: family/assets, target: assets }
+    - { source: assets, target: assets }
+    - { source: static, target: static }
+    - { source: family/static, target: static }
+    - { source: family/icons/terraform, target: static }
+    - { source: family/data/family.yaml, target: data/family.yaml }
+    - { source: shared/licenses, target: static/licenses }
+    - { source: shared/assets/vendor/flexsearch/LICENSE, target: static/licenses/flexsearch-Apache-2.0.txt }
+    - { source: versions/versions.json, target: data/versions.json }
+    - { source: ../LICENSE, target: static/licenses/LICENSE.txt }
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+  highlight:
+    noClasses: false
+
+menu:
+  main:
+    - { name: Docs, pageRef: /docs, weight: 1 }
+    - { name: Resources, pageRef: /docs/resources, weight: 2 }
+    - { name: Search, weight: 8, params: { type: search } }
+    - { name: GitHub, weight: 9, url: "https://github.com/johnnycube/terraform-provider-allinkl", params: { icon: github } }
+  footer:
+    - { name: Docs, pageRef: /docs, weight: 1 }
+    - { name: Versions, pageRef: /versions, weight: 2 }
+    - { name: Source on GitHub, url: "https://github.com/johnnycube/terraform-provider-allinkl", weight: 3 }
+    - { name: Licenses, pageRef: /licences, weight: 4 }
+
+params:
+  # Meta description of the home page and the project's description in the structured data: 80 to 160 characters.
+  description: A Terraform and OpenTofu provider for all-inkl.com. It manages DNS records, mailboxes, subdomains, certificates and databases through the KAS API.
+  repoURL: https://github.com/johnnycube/terraform-provider-allinkl
+  # The notes of a release, with {version} for 1.2.3; linked from /versions/.
+  releaseURL: https://github.com/johnnycube/terraform-provider-allinkl/releases/tag/v{version}
+  imprintURL: https://johanneskueber.com/imprint/
+  author: { name: Johannes Küber, url: "https://johanneskueber.com/" }
+
+  seo: # documented in shared/layouts/_partials/docs/seo.html and social-image.html
+    homeTitle: terraform-provider-allinkl – Terraform for all-inkl.com
+    cardTitle: A Terraform and OpenTofu provider for all-inkl.com
+    type: SoftwareApplication
+    # One or two paragraphs for /llms.txt: what it is, for whom, what it needs. Facts only.
+    summary: |
+      terraform-provider-allinkl is a provider for Terraform and OpenTofu. It manages what an account at the hosting
+      provider all-inkl.com holds: DNS records, mailboxes and mail forwards, subdomains, the settings of domains, TLS
+      certificates, FTP logins, MySQL databases, cronjobs and dynamic DNS logins. It talks to the KAS API, the SOAP
+      interface of all-inkl.com, and needs a KAS login. Existing objects can be imported.
+
+      The provider is in the Terraform Registry and the OpenTofu Registry as johnnycube/allinkl. It cannot register or
+      delete a domain and cannot request a Let's Encrypt certificate. The API demands a pause after every call, so a
+      plan takes at least one pause for each managed object. The project is unofficial and not affiliated with
+      all-inkl.com.
+    software:
+      codeRepository: https://github.com/johnnycube/terraform-provider-allinkl
+      license: https://spdx.org/licenses/MPL-2.0.html
+      name: terraform-provider-allinkl
+      alternateName: Terraform provider for all-inkl.com
+      applicationCategory: DeveloperApplication
+      operatingSystem: Linux, macOS, Windows, FreeBSD
+      softwareRequirements: Terraform 1.0 or OpenTofu
+      downloadUrl: https://github.com/johnnycube/terraform-provider-allinkl/releases
+    card: { base: og/card-terraform.png, font: og/title.ttf, color: "#17241c", x: 80, y: 190, size: 66 }
+
+  # The site's place among the tools for all-inkl.com: hub, kasapi, terraform, cert-manager or external-dns.
+  family: { tool: terraform }
+
+  navbar:
+    displayTitle: true
+    displayLogo: true
+    logo: { path: favicon.svg, width: 24, height: 24 }
+  page:
+    width: normal
+    contextMenu: { enable: false } # its menu links to outside chat services
+  theme:
+    default: system
+    displayToggle: true
+  footer:
+    enable: true
+    displayCopyright: false
+    displayPoweredBy: false
+    text: terraform-provider-allinkl is licensed under the [Mozilla Public License 2.0](/licenses/LICENSE.txt).
+  search:
+    enable: true
+    type: flexsearch
+    flexsearch: { version: "0.8.143", js: vendor/flexsearch/flexsearch.bundle.min.js, index: content, tokenize: forward }
+  icons:
+    remote: { enable: false } # would be downloaded during the build
+  externalLinkDecoration: true
+  editURL: { enable: false }
+  displayUpdatedDate: false
+  highlight:
+    copy: { enable: true, display: always }
+  imageZoom: { enable: false }
+  comments: { enable: false }

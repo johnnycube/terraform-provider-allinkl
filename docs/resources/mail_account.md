@@ -84,6 +84,7 @@ resource "allinkl_mail_account" "office" {
 variable "sales_password" {
   type      = string
   sensitive = true
+  ephemeral = true # or the value is in a saved plan
 }
 
 resource "allinkl_mail_account" "sales" {
