@@ -3,6 +3,8 @@
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 default_stages: [pre-commit]
 fail_fast: false
+# Third-party files of the website, kept byte for byte.
+exclude: ^site/(_vendor|shared/assets/vendor)/
 
 repos:
   # Hygiene (prek built-ins, offline)
@@ -51,17 +53,18 @@ repos:
       - id: zizmor
 
   # Shell scripts; examples/**/import.sh are command snippets the docs embed verbatim
+  # site/shared/ and site/family/ are the same files in other repositories, and changed there
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
-        exclude: ^examples/.*/import\.sh$
+        exclude: ^(examples/.*/import\.sh|site/(shared|family)/.*)$
   - repo: https://github.com/scop/pre-commit-shfmt
     rev: v3.14.1-1
     hooks:
       - id: shfmt
         args: [-w, -i, "2", -ci]
-        exclude: ^examples/.*/import\.sh$
+        exclude: ^(examples/.*/import\.sh|site/(shared|family)/.*)$
 
   # Repository setup policy: the rules in .fleetlint.yaml, on every commit
   - repo: local
